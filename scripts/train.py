@@ -10,6 +10,7 @@ from reliability.training_hooks import prepare_train_dataset
 
 # Custom local imports
 import utils
+from alice_npz_loader import AliceNPZDataLoader
 from hvd_compat import hvd
 from PET import PET
 
@@ -91,6 +92,48 @@ def get_data_loader(flags):
             batch_size=flags.batch,
             rank=hvd.rank(),
             size=hvd.size(),
+        )
+
+
+    elif flags.dataset == "aliceqg":
+
+        train_dir = os.path.join(
+            flags.folder,
+            "train",
+        )
+
+        val_dir = os.path.join(
+            flags.folder,
+            "data",
+            "validation",
+        )
+
+        logger.info(
+            f"ALICE Q/G train directory: "
+            f"{train_dir}"
+        )
+
+        logger.info(
+            f"ALICE Q/G validation directory: "
+            f"{val_dir}"
+        )
+
+        train = AliceNPZDataLoader(
+            train_dir,
+            split="train",
+            batch_size=flags.batch,
+            rank=hvd.rank(),
+            size=hvd.size(),
+            max_num_particles=150,
+        )
+
+        val = AliceNPZDataLoader(
+            val_dir,
+            split="validation",
+            batch_size=flags.batch,
+            rank=hvd.rank(),
+            size=hvd.size(),
+            max_num_particles=150,
         )
 
     return train,val
@@ -880,7 +923,7 @@ def main():
 
             logger.info(
                 "Skipping pretrained JetClass classifier_head "
-                "(target uses custom 7-jet-feature / 2-class head)."
+                "(target uses a custom Q/G classifier head)."
             )
 
 
@@ -892,7 +935,7 @@ def main():
         logger.info("=" * 72)
         logger.info(
             "TRANSFERRING PRETRAINED PET BODY "
-            "TO CUSTOM 12-FEATURE MODEL"
+            "TO CUSTOM TARGET MODEL"
         )
         logger.info("=" * 72)
 
@@ -1060,7 +1103,7 @@ def main():
 
         logger.info(
             "Classifier head: FRESH "
-            "(7 jet features -> 2 Q/G classes)"
+            "(custom jet features -> 2 Q/G classes)"
         )
 
         if body_skipped_details:
@@ -1081,8 +1124,8 @@ def main():
 
         logger.info(
             "Target representation remains "
-            "12 particle features / "
-            "7 jet features / "
+            f"{train_loader.num_feat} particle features / "
+            f"{train_loader.num_jet} jet features / "
             "2 QG classes."
         )
 
@@ -1180,12 +1223,13 @@ def main():
         logger.info(f"Epoch checkpoints: {epoch_checkpoint_dir}")
         logger.info(f"Best checkpoint: {best_path}")
     train_dataset = prepare_train_dataset(
-                     train_loader.make_tfdata(),
-                     enabled=True,
+        train_loader.make_tfdata(),
+        enabled=(flags.dataset != "aliceqg"),
     )
 
     val_dataset = val_loader.make_tfdata()
     hist =  model.fit(train_dataset,
+                       epochs=flags.epoch,
     		      validation_data=val_dataset,
                       batch_size=flags.batch,
                       callbacks=callbacks,

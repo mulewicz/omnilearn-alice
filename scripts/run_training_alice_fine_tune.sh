@@ -1,0 +1,156 @@
+#!/bin/bash
+
+set -euo pipefail
+
+export TF_USE_LEGACY_KERAS=1
+export TF_FORCE_GPU_ALLOW_GROWTH=true
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+
+OMNILEARN_ROOT="${OMNILEARN_ROOT:-$HOME/OmniLearn}"
+
+TRAIN_DIR="$OMNILEARN_ROOT/train"
+VAL_DIR="$OMNILEARN_ROOT/data/validation"
+TEST_DIR="$OMNILEARN_ROOT/data/test"
+
+LOG_DIR="$OMNILEARN_ROOT/logs"
+
+mkdir -p "$LOG_DIR"
+
+# RTX 5060 Ti 16 GB:
+# start safely with 16; increase later after checking VRAM.
+BATCH="${BATCH:-16}"
+
+EPOCHS="${EPOCHS:-20}"
+LR="${LR:-3e-5}"
+
+# PET body learns 10x slower than fresh classifier head.
+LR_FACTOR="${LR_FACTOR:-10}"
+
+WARM_EPOCHS="${WARM_EPOCHS:-3}"
+STOP_EPOCHS="${STOP_EPOCHS:-3}"
+WD="${WD:-0.1}"
+
+NID="${NID:-0}"
+
+
+count_npz() {
+    find "$1" \
+        -maxdepth 1 \
+        -type f \
+        -name '*.npz' \
+        | wc -l \
+        | tr -d ' '
+}
+
+
+NTRAIN=$(count_npz "$TRAIN_DIR")
+NVAL=$(count_npz "$VAL_DIR")
+NTEST=$(count_npz "$TEST_DIR")
+
+
+echo "============================================================"
+echo "OmniLearn ALICE Q/G FINE-TUNING"
+echo "============================================================"
+
+echo
+echo "DATA:"
+echo "  train      = $TRAIN_DIR"
+echo "  validation = $VAL_DIR"
+echo "  test       = $TEST_DIR"
+
+echo
+echo "NPZ shards:"
+echo "  train      = $NTRAIN"
+echo "  validation = $NVAL"
+echo "  test       = $NTEST"
+
+
+if [[ "$NTRAIN" -lt 1 ]]; then
+    echo "ERROR: no train NPZ files"
+    exit 2
+fi
+
+if [[ "$NVAL" -lt 1 ]]; then
+    echo "ERROR: no validation NPZ files"
+    exit 2
+fi
+
+if [[ "$NTEST" -lt 1 ]]; then
+    echo "ERROR: no test NPZ files"
+    exit 2
+fi
+
+
+PRETRAINED="$OMNILEARN_ROOT/checkpoints/PET_jetclass_8_local_layer_scale_token_baseline_all.weights.h5"
+
+if [[ ! -f "$PRETRAINED" ]]; then
+
+    echo
+    echo "ERROR: pretrained JetClass checkpoint not found:"
+    echo "  $PRETRAINED"
+
+    exit 3
+fi
+
+
+echo
+echo "Pretrained checkpoint:"
+echo "  $PRETRAINED"
+
+echo
+echo "Configuration:"
+echo "  dataset       = aliceqg"
+echo "  mode          = classifier"
+echo "  fine tune     = YES"
+echo "  particles     = 150"
+echo "  batch         = $BATCH"
+echo "  epochs        = $EPOCHS"
+echo "  head LR       = $LR"
+echo "  body LR factor= $LR_FACTOR"
+echo "  warm epochs   = $WARM_EPOCHS"
+echo "  early stop    = $STOP_EPOCHS"
+echo "  weight decay  = $WD"
+echo "  GPU           = $CUDA_VISIBLE_DEVICES"
+
+echo
+echo "============================================================"
+echo "PRE-FLIGHT DATA VALIDATION"
+echo "============================================================"
+
+python "$OMNILEARN_ROOT/scripts/validate_alice_npz.py"
+
+
+TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+
+LOG_FILE="$LOG_DIR/aliceqg_finetune_${TIMESTAMP}.log"
+
+echo
+echo "============================================================"
+echo "STARTING TRAINING"
+echo "============================================================"
+
+echo
+echo "Log:"
+echo "  $LOG_FILE"
+
+echo
+
+cd "$OMNILEARN_ROOT/scripts"
+
+
+python -u train.py \
+    --dataset aliceqg \
+    --folder "$OMNILEARN_ROOT" \
+    --lr "$LR" \
+    --lr_factor "$LR_FACTOR" \
+    --layer_scale \
+    --local \
+    --mode classifier \
+    --fine_tune \
+    --batch "$BATCH" \
+    --epoch "$EPOCHS" \
+    --warm_epoch "$WARM_EPOCHS" \
+    --stop_epoch "$STOP_EPOCHS" \
+    --wd "$WD" \
+    --nid "$NID" \
+    2>&1 | tee "$LOG_FILE"

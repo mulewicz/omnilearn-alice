@@ -7,10 +7,12 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 
+SPLIT_ROOT = ROOT / "data" / "qgml_finetune" / "splits"
+
 SPLITS = {
-    "train": ROOT / "train",
-    "validation": ROOT / "data" / "validation",
-    "test": ROOT / "data" / "test",
+    "train": SPLIT_ROOT / "train",
+    "validation": SPLIT_ROOT / "validation",
+    "test": SPLIT_ROOT / "test",
 }
 
 

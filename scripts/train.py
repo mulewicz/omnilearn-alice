@@ -97,16 +97,15 @@ def get_data_loader(flags):
 
     elif flags.dataset == "aliceqg":
 
-        train_dir = os.path.join(
-            flags.folder,
-            "train",
-        )
-
-        val_dir = os.path.join(
+        split_root = os.path.join(
             flags.folder,
             "data",
-            "validation",
+            "qgml_finetune",
+            "splits",
         )
+
+        train_dir = os.path.join(split_root, "train")
+        val_dir = os.path.join(split_root, "validation")
 
         logger.info(
             f"ALICE Q/G train directory: "

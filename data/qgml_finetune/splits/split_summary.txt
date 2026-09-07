@@ -1,0 +1,53 @@
+QGML TRAIN / VALIDATION / TEST SPLIT
+======================================================================
+
+Split method:
+  event-level grouped split
+  event key = (source_file_id, source_group_id, event_id)
+  approximate stratification on total jets, quarks and gluons
+
+Random seed: 42
+
+Requested fractions:
+  train:      0.800000
+  validation: 0.100000
+  test:       0.100000
+
+TRAIN
+----------------------------------------
+NPZ files: 56
+Events:    1,118,529
+Jets:      1,118,529
+Quarks:    373,117
+Gluons:    745,412
+G/Q:       1.997797
+
+VALIDATION
+----------------------------------------
+NPZ files: 8
+Events:    117,452
+Jets:      141,099
+Quarks:    46,896
+Gluons:    94,203
+G/Q:       2.008764
+
+TEST
+----------------------------------------
+NPZ files: 8
+Events:    117,453
+Jets:      141,099
+Quarks:    46,896
+Gluons:    94,203
+G/Q:       2.008764
+
+GLOBAL
+----------------------------------------
+Jets:   1,400,727
+Quarks: 466,909
+Gluons: 933,818
+G/Q:    2.000000
+
+Leakage validation:
+  train / validation shared events: 0
+  train / test shared events: 0
+  validation / test shared events: 0

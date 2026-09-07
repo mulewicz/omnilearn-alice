@@ -1,0 +1,23 @@
+# Local operating-system and editor files
+.DS_Store
+.idea/
+__pycache__/
+*.py[cod]
+
+# Never commit raw ROOT input or disposable conversion outputs.
+data/run*/
+*.root
+data/qgml_jets*.csv
+data/npz_2to1/
+
+# Local training artifacts
+logs/
+data/checkpoints/
+data/histories/
+*.weights.h5
+*.log
+
+# Keep the curated, Git-ready dataset:
+!data/qgml_finetune/
+!data/qgml_finetune/splits/
+!data/qgml_finetune/splits/**/*.npz

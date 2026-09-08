@@ -8,6 +8,7 @@ import tensorflow as tf
 
 class AliceNPZDataLoader:
     """
+
     Data loader for the new ALICE Q/G NPZ dataset.
 
     Expected NPZ content:
@@ -25,6 +26,17 @@ class AliceNPZDataLoader:
         The training sample already contains the selected
         undersampled Q/G population.
     """
+
+    OUTPUT_FEATURE_NAMES = (
+        "part_deta", "part_dphi", "log_part_pt_rel", "log_part_pt",
+        "log_part_e_rel", "log_part_e", "part_hyp",
+        "isPion", "isKaon", "isProton",
+    )
+    OUTPUT_JET_FEATURE_NAMES = (
+        "jet_pt", "jet_eta", "jet_mass", "NConstituents",
+    )
+    PID_SPECIES = ("Pi", "Ka", "Pr")
+    PID_THRESHOLD = 3.0
 
     def __init__(
         self,
@@ -170,36 +182,28 @@ class AliceNPZDataLoader:
                 self.max_num_particles,
             )
 
-            self.num_feat = int(
-                x_shape[2]
-            )
-
-            self.num_jet = int(
-                jet_shape[1]
-            )
-
             if "feature_names" in data.files:
-                self.feature_names = [
+                self.raw_feature_names = [
                     str(x)
                     for x in data["feature_names"].tolist()
                 ]
             else:
-                self.feature_names = [
+                self.raw_feature_names = [
                     f"feature_{i}"
-                    for i in range(self.num_feat)
+                    for i in range(x_shape[2])
                 ]
 
             if "jet_feature_names" in data.files:
-                self.jet_feature_names = [
+                self.raw_jet_feature_names = [
                     str(x)
                     for x in data[
                         "jet_feature_names"
                     ].tolist()
                 ]
             else:
-                self.jet_feature_names = [
+                self.raw_jet_feature_names = [
                     f"jet_feature_{i}"
-                    for i in range(self.num_jet)
+                    for i in range(jet_shape[1])
                 ]
 
             if "label_names" in data.files:
@@ -225,6 +229,33 @@ class AliceNPZDataLoader:
                     f"found {self.num_classes}: "
                     f"{self.label_names}"
                 )
+
+        self._raw_feature_index = {
+            name: i for i, name in enumerate(self.raw_feature_names)
+        }
+        self._raw_jet_feature_index = {
+            name: i for i, name in enumerate(self.raw_jet_feature_names)
+        }
+        required = [
+            *self.OUTPUT_FEATURE_NAMES[:7],
+            *[f"TpcNSigma{x}" for x in self.PID_SPECIES],
+            *[f"TofNSigma{x}" for x in self.PID_SPECIES],
+            "HasTOF",
+        ]
+        missing = [x for x in required if x not in self._raw_feature_index]
+        missing_jet = [
+            x for x in ("jet_pt", "jet_eta", "jet_mass")
+            if x not in self._raw_jet_feature_index
+        ]
+        if missing or missing_jet:
+            raise KeyError(
+                f"Missing ALICE input features: {missing}; jets: {missing_jet}"
+            )
+
+        self.feature_names = list(self.OUTPUT_FEATURE_NAMES)
+        self.jet_feature_names = list(self.OUTPUT_JET_FEATURE_NAMES)
+        self.num_feat = len(self.feature_names)
+        self.num_jet = len(self.jet_feature_names)
 
         # ====================================================
         # FIND COORDINATES FOR PET LOCAL ATTENTION
@@ -329,13 +360,8 @@ class AliceNPZDataLoader:
             dtype=np.int64,
         )
 
-        reference_features = tuple(
-            self.feature_names
-        )
-
-        reference_jet_features = tuple(
-            self.jet_feature_names
-        )
+        reference_features = tuple(self.raw_feature_names)
+        reference_jet_features = tuple(self.raw_jet_feature_names)
 
         reference_labels = tuple(
             self.label_names
@@ -501,6 +527,60 @@ class AliceNPZDataLoader:
     # GENERATE ONE FILE
     # ========================================================
 
+    def _build_model_inputs(self, raw_particles, raw_jet, mask_bool, data):
+        """Build the requested 10 particle and 4 jet input features.
+
+        PID Method 0 (ClosestMatch): use |TPC n-sigma| when TOF is absent;
+        otherwise use sqrt(TPC^2 + TOF^2).  The closest pi/K/p hypothesis is
+        one-hot encoded only if its distance is strictly below 3.
+        """
+        index = self._raw_feature_index
+        kin = np.stack(
+            [raw_particles[..., index[name]] for name in self.OUTPUT_FEATURE_NAMES[:7]],
+            axis=-1,
+        ).astype(np.float32)
+        tpc = np.stack(
+            [raw_particles[..., index[f"TpcNSigma{x}"]] for x in self.PID_SPECIES],
+            axis=-1,
+        ).astype(np.float32)
+        tof = np.stack(
+            [raw_particles[..., index[f"TofNSigma{x}"]] for x in self.PID_SPECIES],
+            axis=-1,
+        ).astype(np.float32)
+        has_tof = raw_particles[..., index["HasTOF"]] > 0.5
+        use_tof = has_tof & np.all(np.isfinite(tof), axis=-1)
+        distance = np.where(use_tof[..., None], np.hypot(tpc, tof), np.abs(tpc))
+        distance = np.where(np.isfinite(distance), distance, np.inf)
+        closest = np.argmin(distance, axis=-1)
+        accepted = (
+            np.take_along_axis(distance, closest[..., None], axis=-1)[..., 0]
+            < self.PID_THRESHOLD
+        ) & mask_bool
+        pid = np.zeros((*closest.shape, 3), dtype=np.float32)
+        for species_index in range(3):
+            pid[..., species_index] = accepted & (closest == species_index)
+
+        particles = np.concatenate([kin, pid], axis=-1)
+        particles = np.where(mask_bool[..., None], particles, 0.0)
+        particles = np.nan_to_num(particles, nan=0.0, posinf=0.0, neginf=0.0)
+
+        if "n_constituents_total" in data.files:
+            n_constituents = np.asarray(data["n_constituents_total"], dtype=np.float32)
+        else:
+            n_constituents = np.sum(mask_bool, axis=1, dtype=np.float32)
+
+        jet_index = self._raw_jet_feature_index
+        jet = np.stack(
+            [
+                raw_jet[:, jet_index["jet_pt"]],
+                raw_jet[:, jet_index["jet_eta"]],
+                raw_jet[:, jet_index["jet_mass"]],
+                n_constituents,
+            ],
+            axis=-1,
+        ).astype(np.float32)
+        return particles.astype(np.float32), jet
+
     def single_file_generator(
         self,
         file_path,
@@ -516,7 +596,7 @@ class AliceNPZDataLoader:
             allow_pickle=False,
         ) as data:
 
-            particles = np.asarray(
+            raw_particles = np.asarray(
                 data["X"][
                     :,
                     :self.num_part,
@@ -538,14 +618,14 @@ class AliceNPZDataLoader:
                 dtype=np.int64,
             )
 
-            jet = np.asarray(
+            raw_jet = np.asarray(
                 data["jet_features"],
                 dtype=np.float32,
             )
 
             n = len(labels)
 
-            if particles.shape[0] != n:
+            if raw_particles.shape[0] != n:
                 raise ValueError(
                     f"{file_path}: X/y event count mismatch"
                 )
@@ -555,18 +635,15 @@ class AliceNPZDataLoader:
                     f"{file_path}: mask/y event count mismatch"
                 )
 
-            if jet.shape[0] != n:
+            if raw_jet.shape[0] != n:
                 raise ValueError(
                     f"{file_path}: jet_features/y "
                     f"event count mismatch"
                 )
 
-            # Zero-out padded constituents explicitly.
-            particles = np.where(
-                mask_bool[..., None],
-                particles,
-                0.0,
-            ).astype(np.float32)
+            particles, jet = self._build_model_inputs(
+                raw_particles, raw_jet, mask_bool, data
+            )
 
             # Coordinates used by PET local neighborhood.
             points = np.stack(

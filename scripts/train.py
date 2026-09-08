@@ -176,8 +176,8 @@ def main():
     #
     # Target representation intentionally remains:
     #
-    #   particle features = 12
-    #   jet features      = 7
+    #   particle features = 10
+    #   jet features      = 4
     #   classes           = 2
     #
     # Pretrained JetClass source:
@@ -913,7 +913,7 @@ def main():
             #       num_classes = 10
             #
             #   custom Q/G target:
-            #       num_jet     = 7
+            #       num_jet     = 4
             #       num_classes = 2
             #
             # We therefore transfer only the pretrained PET body.

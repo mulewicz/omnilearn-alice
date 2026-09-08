@@ -16,3 +16,11 @@ bash scripts/run_training_alice_fine_tune.sh
 
 The script calls `scripts/validate_alice_npz.py` before training. The source
 ROOT files are intentionally excluded from Git.
+
+At load time, `AliceNPZDataLoader` creates the 10 PET particle features
+`part_deta`, `part_dphi`, the five log-kinematic features, `part_hyp`, and
+one-hot `isPion`/`isKaon`/`isProton`. PID uses ClosestMatch: it selects only
+the closest pi/K/p hypothesis when its detector n-sigma distance is below 3.
+With TOF available the TPC and TOF distances are combined in quadrature;
+otherwise the TPC distance is used. The four jet features are `jet_pt`,
+`jet_eta`, `jet_mass`, and `NConstituents`.

@@ -17,9 +17,10 @@ LOG_DIR="$OMNILEARN_ROOT/logs"
 
 mkdir -p "$LOG_DIR"
 
-# RTX 5060 Ti 16 GB:
-# start safely with 16; increase later after checking VRAM.
-BATCH="${BATCH:-16}"
+# Match the established ALICE fine-tuning configuration.
+# Override only when a cluster allocation has less GPU memory:
+#   BATCH=128 bash scripts/run_training_alice_fine_tune.sh
+BATCH="${BATCH:-256}"
 
 EPOCHS="${EPOCHS:-20}"
 LR="${LR:-3e-5}"

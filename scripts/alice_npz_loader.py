@@ -46,6 +46,7 @@ class AliceNPZDataLoader:
         rank=0,
         size=1,
         max_num_particles=150,
+        feature_mode="closestmatch10",
     ):
 
         self.path = os.path.abspath(path)
@@ -54,6 +55,13 @@ class AliceNPZDataLoader:
         self.rank = int(rank)
         self.size = int(size)
         self.max_num_particles = int(max_num_particles)
+        self.feature_mode = str(feature_mode)
+
+        if self.feature_mode not in ("closestmatch10", "raw15"):
+            raise ValueError(
+                "feature_mode must be 'closestmatch10' or 'raw15', "
+                f"got {self.feature_mode!r}"
+            )
 
         # ====================================================
         # FIND FILES
@@ -252,8 +260,12 @@ class AliceNPZDataLoader:
                 f"Missing ALICE input features: {missing}; jets: {missing_jet}"
             )
 
-        self.feature_names = list(self.OUTPUT_FEATURE_NAMES)
-        self.jet_feature_names = list(self.OUTPUT_JET_FEATURE_NAMES)
+        if self.feature_mode == "raw15":
+            self.feature_names = list(self.raw_feature_names)
+            self.jet_feature_names = list(self.raw_jet_feature_names)
+        else:
+            self.feature_names = list(self.OUTPUT_FEATURE_NAMES)
+            self.jet_feature_names = list(self.OUTPUT_JET_FEATURE_NAMES)
         self.num_feat = len(self.feature_names)
         self.num_jet = len(self.jet_feature_names)
 
@@ -534,6 +546,12 @@ class AliceNPZDataLoader:
         otherwise use sqrt(TPC^2 + TOF^2).  The closest pi/K/p hypothesis is
         one-hot encoded only if its distance is strictly below 3.
         """
+        if self.feature_mode == "raw15":
+            particles = np.where(
+                mask_bool[..., None], raw_particles, 0.0
+            ).astype(np.float32)
+            return particles, raw_jet.astype(np.float32)
+
         index = self._raw_feature_index
         kin = np.stack(
             [raw_particles[..., index[name]] for name in self.OUTPUT_FEATURE_NAMES[:7]],

@@ -806,7 +806,9 @@ class AliceNPZDataLoader:
 
         dataset = dataset.batch(
             self.batch_size,
-            drop_remainder=True,
+            # Keep every validation/test jet. Training repeats indefinitely
+            # and can safely discard its final partial batch.
+            drop_remainder=(self.split == "train"),
         )
 
         dataset = dataset.prefetch(

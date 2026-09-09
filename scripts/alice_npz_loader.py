@@ -122,6 +122,7 @@ class AliceNPZDataLoader:
         rank=0,
         size=1,
         max_num_particles=150,
+        balance_classes=False,
     ):
 
         self.path = os.path.abspath(path)
@@ -137,6 +138,10 @@ class AliceNPZDataLoader:
         self.max_num_particles = int(
             max_num_particles
         )
+
+        # Balance is a training-only operation.  Validation and test retain
+        # their natural class composition for an unbiased evaluation.
+        self.balance_classes = bool(balance_classes and split == "train")
 
 
         # ====================================================
@@ -438,9 +443,13 @@ class AliceNPZDataLoader:
                 )
 
 
+        events_per_epoch = self.nevts
+        if self.balance_classes:
+            events_per_epoch = 2 * int(self.class_counts.min())
+
         self.steps_per_epoch = max(
             1,
-            self.nevts
+            events_per_epoch
             // self.size
             // self.batch_size,
         )
@@ -504,6 +513,8 @@ class AliceNPZDataLoader:
 
         print()
         print("Events:       ", f"{self.nevts:,}")
+        if self.balance_classes:
+            print("Training sampling: balanced 1:1")
         print("Batch:        ", self.batch_size)
         print("Steps/epoch:  ", self.steps_per_epoch)
 
@@ -1384,6 +1395,24 @@ class AliceNPZDataLoader:
 
         if self.split == "train":
 
+            if self.balance_classes:
+                # Each infinite stream contains one truth class.  Sampling
+                # them at equal probability gives 1:1 batches without writing
+                # a duplicate, re-sharded dataset to disk.
+                quarks = dataset.filter(
+                    lambda _inputs, target: tf.equal(
+                        tf.argmax(target, output_type=tf.int32), 0
+                    )
+                ).repeat()
+                gluons = dataset.filter(
+                    lambda _inputs, target: tf.equal(
+                        tf.argmax(target, output_type=tf.int32), 1
+                    )
+                ).repeat()
+                dataset = tf.data.Dataset.sample_from_datasets(
+                    [quarks, gluons], weights=[0.5, 0.5], seed=1337
+                )
+
             dataset = dataset.shuffle(
                 max(
                     self.batch_size * 100,
@@ -1392,7 +1421,8 @@ class AliceNPZDataLoader:
                 reshuffle_each_iteration=True,
             )
 
-            dataset = dataset.repeat()
+            if not self.balance_classes:
+                dataset = dataset.repeat()
 
         dataset = dataset.batch(
             self.batch_size,

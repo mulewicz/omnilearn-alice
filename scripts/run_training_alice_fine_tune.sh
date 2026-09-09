@@ -31,6 +31,7 @@ LR_FACTOR="${LR_FACTOR:-10}"
 WARM_EPOCHS="${WARM_EPOCHS:-3}"
 STOP_EPOCHS="${STOP_EPOCHS:-3}"
 WD="${WD:-0.1}"
+DROP="${DROP:-0.10}"
 
 NID="${NID:-0}"
 
@@ -112,6 +113,8 @@ echo "  body LR factor= $LR_FACTOR"
 echo "  warm epochs   = $WARM_EPOCHS"
 echo "  early stop    = $STOP_EPOCHS"
 echo "  weight decay  = $WD"
+echo "  dropout       = $DROP"
+echo "  train balance = 1:1 quark/gluon"
 echo "  GPU           = $CUDA_VISIBLE_DEVICES"
 
 echo
@@ -154,5 +157,7 @@ python -u train.py \
     --warm_epoch "$WARM_EPOCHS" \
     --stop_epoch "$STOP_EPOCHS" \
     --wd "$WD" \
+    --drop_probability "$DROP" \
+    --alice_balance_classes \
     --nid "$NID" \
     2>&1 | tee "$LOG_FILE"

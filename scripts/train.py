@@ -42,10 +42,10 @@ def parse_arguments():
     parser.add_argument("--talking_head", action='store_true', default=False, help='Use talking head attention')
     parser.add_argument("--layer_scale", action='store_true', default=False, help='Use layer scale in the residual connections')
     parser.add_argument(
-        "--alice_feature_mode",
-        choices=("closestmatch10", "raw15"),
-        default="closestmatch10",
-        help="ALICE particle representation: PID flags or all 15 raw features",
+        "--alice_balance_classes",
+        action="store_true",
+        default=False,
+        help="Sample ALICE training jets at a 1:1 quark/gluon ratio",
     )
     return parser.parse_args()
 
@@ -130,7 +130,7 @@ def get_data_loader(flags):
             rank=hvd.rank(),
             size=hvd.size(),
             max_num_particles=150,
-            feature_mode=flags.alice_feature_mode,
+            balance_classes=flags.alice_balance_classes,
         )
 
         val = AliceNPZDataLoader(
@@ -140,7 +140,6 @@ def get_data_loader(flags):
             rank=hvd.rank(),
             size=hvd.size(),
             max_num_particles=150,
-            feature_mode=flags.alice_feature_mode,
         )
 
     return train,val

@@ -1,70 +1,199 @@
 import os
 import re
 import glob
+from pathlib import Path
 
 import numpy as np
 import tensorflow as tf
 
 
 class AliceNPZDataLoader:
+
+    # ========================================================
+    # PID representation
+    #
+    # 0 = ClosestMatch
+    # 1 = ExclusiveMatch
+    # 2 = RejectionBased
+    #
+    # Same convention as jetHadronsPid.cxx
+    # ========================================================
+
+    # Final PID choice for Q/G tagging:
+    # 0 = ClosestMatch
+    PID_METHOD = 0
+
+    PID_NSIGMA_CUT_PI = 3.0
+    PID_NSIGMA_CUT_KA = 3.0
+    PID_NSIGMA_CUT_PR = 3.0
+
+    PID_REJECTION_SIGMA = 3.0
+
+    PID_PT_THRESHOLD_PI = 0.75
+    PID_PT_THRESHOLD_KA = 0.50
+    PID_PT_THRESHOLD_PR = 0.75
+
+    PID_MIN_PT_PI = 0.20
+    PID_MAX_PT_PI = 4.00
+
+    PID_MIN_PT_KA = 0.30
+    PID_MAX_PT_KA = 3.00
+
+    PID_MIN_PT_PR = 0.50
+    PID_MAX_PT_PR = 4.00
+
+    """
+    ALICE detector-level Q/G loader.
+
+    NPZ stores:
+      X:
+        0  part_deta
+        1  part_dphi
+        2  log(part_pt / jet_pt)
+        3  log(part_pt)
+        4  log(part_E / jet_E)
+        5  log(part_E)
+        6  part_hyp
+        7  TpcNSigmaPi
+        8  TpcNSigmaKa
+        9  TpcNSigmaPr
+        10 TofNSigmaPi
+        11 TofNSigmaKa
+        12 TofNSigmaPr
+        13 TofBeta
+        14 HasTOF
+
+    Loader converts the first seven kinematic features
+    to the OmniLearn representation and reconstructs
+    detector-level PID as binary:
+      isPion, isKaon, isProton
+
+    PID method:
+      ClosestMatch
+
+    PET jet features:
+      jet_pt
+      jet_eta
+      jet_mass
+      NConstituents
+
+    Absolute jet_phi is NOT given to PET.
     """
 
-    Data loader for the new ALICE Q/G NPZ dataset.
+    # ========================================================
+    # ORIGINAL OMNILEARN NORMALIZATION
+    #
+    # Applied to first 7 particle features after converting
+    # their definitions to the original OmniLearn convention.
+    # ========================================================
 
-    Expected NPZ content:
-        X              : (N, P, F)
-        y              : (N,)
-        mask           : (N, P)
-        jet_features   : (N, J)
-
-    Additional metadata such as feature_names, jet_feature_names,
-    label_names, event_id, sampling information etc. is preserved
-    in the NPZ files but is not passed to PET.
-
-    IMPORTANT:
-        sampling_weight is intentionally NOT used during training.
-        The training sample already contains the selected
-        undersampled Q/G population.
-    """
-
-    OUTPUT_FEATURE_NAMES = (
-        "part_deta", "part_dphi", "log_part_pt_rel", "log_part_pt",
-        "log_part_e_rel", "log_part_e", "part_hyp",
-        "isPion", "isKaon", "isProton",
+    OMNILEARN_MEAN_PART = np.asarray(
+        [
+            0.0,        # deta
+            0.0,        # dphi
+            -0.0278,    # log(1 - pt_i / pt_jet)
+            1.8999407,  # log(pt_i)
+            -0.027,     # log(1 - E_i / E_jet)
+            2.244736,   # log(E_i)
+            0.0,        # delta R
+        ],
+        dtype=np.float32,
     )
-    OUTPUT_JET_FEATURE_NAMES = (
-        "jet_pt", "jet_eta", "jet_mass", "NConstituents",
+
+    OMNILEARN_STD_PART = np.asarray(
+        [
+            0.215,
+            0.215,
+            0.070,
+            1.2212526,
+            0.069,
+            1.2334691,
+            1.0,
+        ],
+        dtype=np.float32,
     )
-    PID_SPECIES = ("Pi", "Ka", "Pr")
-    PID_THRESHOLD = 3.0
+
 
     def __init__(
         self,
         path,
         split="train",
-        batch_size=16,
+        batch_size=256,
         rank=0,
         size=1,
         max_num_particles=150,
-        feature_mode="closestmatch10",
     ):
 
         self.path = os.path.abspath(path)
         self.split = split
-        self.batch_size = int(batch_size)
+
+        self.batch_size = int(
+            batch_size
+        )
+
         self.rank = int(rank)
         self.size = int(size)
-        self.max_num_particles = int(max_num_particles)
-        self.feature_mode = str(feature_mode)
 
-        if self.feature_mode not in ("closestmatch10", "raw15"):
-            raise ValueError(
-                "feature_mode must be 'closestmatch10' or 'raw15', "
-                f"got {self.feature_mode!r}"
-            )
+        self.max_num_particles = int(
+            max_num_particles
+        )
+
 
         # ====================================================
-        # FIND FILES
+        # NORMALIZATION FILE
+        # ====================================================
+
+        root = (
+            Path(__file__)
+            .resolve()
+            .parents[1]
+        )
+
+        normalization_file = (
+            root
+            / "data"
+            / "alice_normalization.npz"
+        )
+
+        if not normalization_file.exists():
+
+            raise FileNotFoundError(
+                "\nALICE normalization not found:\n"
+                f"  {normalization_file}\n\n"
+                "Run first:\n"
+                "  python "
+                "scripts/compute_alice_normalization.py\n"
+            )
+
+        with np.load(
+            normalization_file,
+            allow_pickle=False,
+        ) as norm:
+
+            self.kin_mean = np.asarray(
+                norm["kin_mean"],
+                dtype=np.float32,
+            )
+
+            self.kin_std = np.asarray(
+                norm["kin_std"],
+                dtype=np.float32,
+            )
+
+            self.jet_mean = np.asarray(
+                norm["jet_mean"],
+                dtype=np.float32,
+            )
+
+            self.jet_std = np.asarray(
+                norm["jet_std"],
+                dtype=np.float32,
+            )
+
+
+
+        # ====================================================
+        # FILES
         # ====================================================
 
         all_files = glob.glob(
@@ -76,22 +205,24 @@ class AliceNPZDataLoader:
 
         if not all_files:
             raise FileNotFoundError(
-                f"No NPZ files found in: {self.path}"
+                f"No NPZ files found in {self.path}"
             )
 
+
         def natural_key(filename):
-            name = os.path.basename(filename)
-            pieces = re.split(r"(\d+)", name)
 
-            result = []
+            pieces = re.split(
+                r"(\d+)",
+                os.path.basename(filename),
+            )
 
-            for piece in pieces:
-                if piece.isdigit():
-                    result.append(int(piece))
-                else:
-                    result.append(piece)
+            return [
+                int(x)
+                if x.isdigit()
+                else x
+                for x in pieces
+            ]
 
-            return result
 
         all_files = sorted(
             all_files,
@@ -100,19 +231,9 @@ class AliceNPZDataLoader:
 
         self.all_files = all_files
 
-        print()
-        print("=" * 72)
-        print("ALICE NPZ DATASET")
-        print("=" * 72)
-        print("split:          ", self.split)
-        print("directory:      ", self.path)
-        print("files:          ", len(all_files))
-
-        for f in all_files:
-            print("  ", os.path.basename(f))
 
         # ====================================================
-        # DISTRIBUTE FILES BETWEEN RANKS
+        # SPLIT BETWEEN HOROVOD RANKS
         # ====================================================
 
         chunks = np.array_split(
@@ -126,257 +247,161 @@ class AliceNPZDataLoader:
 
         if not self.files:
             raise RuntimeError(
-                f"No files assigned to rank={self.rank}, "
-                f"size={self.size}, split={self.split}"
+                "No files assigned to "
+                f"rank {self.rank}"
             )
 
-        # ====================================================
-        # INSPECT FIRST FILE
-        # ====================================================
 
-        required_keys = {
-            "X",
-            "y",
-            "mask",
-            "jet_features",
-        }
+        # ====================================================
+        # INSPECT FORMAT
+        # ====================================================
 
         with np.load(
             all_files[0],
             allow_pickle=False,
-        ) as data:
+        ) as d:
 
-            missing = required_keys - set(data.files)
+            required = {
+                "X",
+                "y",
+                "mask",
+                "jet_features",
+                "n_constituents_total",
+                "feature_names",
+                "jet_feature_names",
+            }
+
+            missing = (
+                required
+                - set(d.files)
+            )
 
             if missing:
                 raise KeyError(
-                    f"Missing required NPZ keys: {sorted(missing)}. "
-                    f"Available keys: {data.files}"
+                    f"Missing keys: {missing}"
                 )
 
-            x_shape = data["X"].shape
-            mask_shape = data["mask"].shape
-            jet_shape = data["jet_features"].shape
-
-            if len(x_shape) != 3:
-                raise ValueError(
-                    f"X must have shape (N,P,F), got {x_shape}"
-                )
-
-            if len(mask_shape) != 2:
-                raise ValueError(
-                    f"mask must have shape (N,P), got {mask_shape}"
-                )
-
-            if len(jet_shape) != 2:
-                raise ValueError(
-                    f"jet_features must have shape (N,J), "
-                    f"got {jet_shape}"
-                )
-
-            if x_shape[:2] != mask_shape:
-                raise ValueError(
-                    f"X/mask mismatch: {x_shape} vs {mask_shape}"
-                )
-
-            if x_shape[0] != jet_shape[0]:
-                raise ValueError(
-                    f"X/jet_features mismatch: "
-                    f"{x_shape[0]} vs {jet_shape[0]}"
-                )
+            X_shape = d["X"].shape
 
             self.num_part = min(
-                x_shape[1],
+                X_shape[1],
                 self.max_num_particles,
             )
 
-            if "feature_names" in data.files:
-                self.raw_feature_names = [
-                    str(x)
-                    for x in data["feature_names"].tolist()
-                ]
-            else:
-                self.raw_feature_names = [
-                    f"feature_{i}"
-                    for i in range(x_shape[2])
-                ]
-
-            if "jet_feature_names" in data.files:
-                self.raw_jet_feature_names = [
-                    str(x)
-                    for x in data[
-                        "jet_feature_names"
-                    ].tolist()
-                ]
-            else:
-                self.raw_jet_feature_names = [
-                    f"jet_feature_{i}"
-                    for i in range(jet_shape[1])
-                ]
-
-            if "label_names" in data.files:
-                self.label_names = [
-                    str(x)
-                    for x in data[
-                        "label_names"
-                    ].tolist()
-                ]
-            else:
-                self.label_names = [
-                    "class_0",
-                    "class_1",
-                ]
-
-            self.num_classes = len(
-                self.label_names
+            self.raw_num_feat = int(
+                X_shape[2]
             )
 
-            if self.num_classes != 2:
+            if self.raw_num_feat != 15:
                 raise ValueError(
-                    "Expected exactly 2 Q/G classes, "
-                    f"found {self.num_classes}: "
-                    f"{self.label_names}"
+                    "Expected 15 raw ALICE particle "
+                    f"features, got {self.raw_num_feat}"
                 )
 
-        self._raw_feature_index = {
-            name: i for i, name in enumerate(self.raw_feature_names)
+            # Model representation:
+            # 7 kinematic features
+            # + isPion/isKaon/isProton
+            self.num_feat = 10
+
+            self.raw_feature_names = [
+                str(x)
+                for x
+                in d["feature_names"].tolist()
+            ]
+
+            self.raw_jet_feature_names = [
+                str(x)
+                for x
+                in d[
+                    "jet_feature_names"
+                ].tolist()
+            ]
+
+            self.label_names = [
+                str(x)
+                for x
+                in d["label_names"].tolist()
+            ]
+
+        self.feature_names = [
+            "part_deta",
+            "part_dphi",
+            "log_part_pt_rel",
+            "log_part_pt",
+            "log_part_e_rel",
+            "log_part_e",
+            "part_hyp",
+            "isPion",
+            "isKaon",
+            "isProton",
+        ]
+
+        self.jet_feature_names = [
+            "jet_pt",
+            "jet_eta",
+            "jet_mass",
+            "NConstituents",
+        ]
+
+        self.num_jet = 4
+        self.num_classes = 2
+
+        self.feature_index = {
+            name: i
+            for i, name
+            in enumerate(
+                self.raw_feature_names
+            )
         }
-        self._raw_jet_feature_index = {
-            name: i for i, name in enumerate(self.raw_jet_feature_names)
+
+        self.jet_index = {
+            name: i
+            for i, name
+            in enumerate(
+                self.raw_jet_feature_names
+            )
         }
-        required = [
-            *self.OUTPUT_FEATURE_NAMES[:7],
-            *[f"TpcNSigma{x}" for x in self.PID_SPECIES],
-            *[f"TofNSigma{x}" for x in self.PID_SPECIES],
+
+
+        required_particle_names = {
+            "part_deta",
+            "part_dphi",
+            "log_part_pt_rel",
+            "log_part_pt",
+            "log_part_e_rel",
+            "log_part_e",
+            "part_hyp",
+            "TpcNSigmaPi",
+            "TpcNSigmaKa",
+            "TpcNSigmaPr",
+            "TofNSigmaPi",
+            "TofNSigmaKa",
+            "TofNSigmaPr",
+            "TofBeta",
             "HasTOF",
-        ]
-        missing = [x for x in required if x not in self._raw_feature_index]
-        missing_jet = [
-            x for x in ("jet_pt", "jet_eta", "jet_mass")
-            if x not in self._raw_jet_feature_index
-        ]
-        if missing or missing_jet:
-            raise KeyError(
-                f"Missing ALICE input features: {missing}; jets: {missing_jet}"
-            )
+        }
 
-        if self.feature_mode == "raw15":
-            self.feature_names = list(self.raw_feature_names)
-            self.jet_feature_names = list(self.raw_jet_feature_names)
-        else:
-            self.feature_names = list(self.OUTPUT_FEATURE_NAMES)
-            self.jet_feature_names = list(self.OUTPUT_JET_FEATURE_NAMES)
-        self.num_feat = len(self.feature_names)
-        self.num_jet = len(self.jet_feature_names)
-
-        # ====================================================
-        # FIND COORDINATES FOR PET LOCAL ATTENTION
-        # ====================================================
-
-        def normalize_name(name):
-            return re.sub(
-                r"[^a-z0-9]",
-                "",
-                str(name).lower(),
-            )
-
-        normalized_names = [
-            normalize_name(x)
-            for x in self.feature_names
-        ]
-
-        def find_feature(
-            exact_candidates,
-            contains_candidates,
-        ):
-
-            for candidate in exact_candidates:
-                candidate = normalize_name(candidate)
-
-                if candidate in normalized_names:
-                    return normalized_names.index(
-                        candidate
-                    )
-
-            for token in contains_candidates:
-                token = normalize_name(token)
-
-                for i, name in enumerate(
-                    normalized_names
-                ):
-                    if token in name:
-                        return i
-
-            return None
-
-        eta_index = find_feature(
-            exact_candidates=[
-                "part_deta",
-                "deta",
-                "delta_eta",
-                "part_eta",
-                "constituent_eta",
-                "track_eta",
-                "eta",
-                "rapidity",
-                "y",
-            ],
-            contains_candidates=[
-                "deta",
-                "deltaeta",
-                "rapidity",
-                "eta",
-            ],
+        missing_features = (
+            required_particle_names
+            - set(self.raw_feature_names)
         )
 
-        phi_index = find_feature(
-            exact_candidates=[
-                "part_dphi",
-                "dphi",
-                "delta_phi",
-                "part_phi",
-                "constituent_phi",
-                "track_phi",
-                "phi",
-            ],
-            contains_candidates=[
-                "dphi",
-                "deltaphi",
-                "phi",
-            ],
-        )
-
-        if eta_index is None:
+        if missing_features:
             raise RuntimeError(
-                "Could not identify eta/rapidity coordinate "
-                f"from feature_names={self.feature_names}"
+                "Missing ALICE particle features: "
+                f"{sorted(missing_features)}"
             )
 
-        if phi_index is None:
-            raise RuntimeError(
-                "Could not identify phi coordinate "
-                f"from feature_names={self.feature_names}"
-            )
-
-        self.point_eta_index = eta_index
-        self.point_phi_index = phi_index
 
         # ====================================================
-        # COUNT EVENTS + LABELS
+        # COUNT EVENTS / CLASSES
         # ====================================================
 
-        total_events = 0
+        self.nevts = 0
 
-        class_counts = np.zeros(
-            self.num_classes,
+        self.class_counts = np.zeros(
+            2,
             dtype=np.int64,
-        )
-
-        reference_features = tuple(self.raw_feature_names)
-        reference_jet_features = tuple(self.raw_jet_feature_names)
-
-        reference_labels = tuple(
-            self.label_names
         )
 
         for filename in all_files:
@@ -384,86 +409,34 @@ class AliceNPZDataLoader:
             with np.load(
                 filename,
                 allow_pickle=False,
-            ) as data:
+            ) as d:
 
                 labels = np.asarray(
-                    data["y"],
+                    d["y"],
                     dtype=np.int64,
                 )
 
-                if labels.ndim != 1:
-                    raise ValueError(
-                        f"{filename}: y has shape "
-                        f"{labels.shape}, expected (N,)"
-                    )
-
-                if np.any(labels < 0):
-                    raise ValueError(
-                        f"{filename}: negative labels found"
-                    )
-
                 if np.any(
-                    labels >= self.num_classes
+                    (labels < 0)
+                    | (labels > 1)
                 ):
                     raise ValueError(
-                        f"{filename}: labels outside "
-                        f"[0,{self.num_classes - 1}]"
+                        f"{filename}: labels are "
+                        f"{np.unique(labels)}; "
+                        "expected 0/1"
                     )
 
-                total_events += len(labels)
-
-                class_counts += np.bincount(
-                    labels,
-                    minlength=self.num_classes,
+                self.nevts += len(
+                    labels
                 )
 
-                if "feature_names" in data.files:
-                    names = tuple(
-                        str(x)
-                        for x in data[
-                            "feature_names"
-                        ].tolist()
+                self.class_counts += (
+                    np.bincount(
+                        labels,
+                        minlength=2,
                     )
+                )
 
-                    if names != reference_features:
-                        raise RuntimeError(
-                            f"Inconsistent feature_names in "
-                            f"{filename}"
-                        )
-
-                if "jet_feature_names" in data.files:
-                    names = tuple(
-                        str(x)
-                        for x in data[
-                            "jet_feature_names"
-                        ].tolist()
-                    )
-
-                    if names != reference_jet_features:
-                        raise RuntimeError(
-                            f"Inconsistent jet_feature_names "
-                            f"in {filename}"
-                        )
-
-                if "label_names" in data.files:
-                    names = tuple(
-                        str(x)
-                        for x in data[
-                            "label_names"
-                        ].tolist()
-                    )
-
-                    if names != reference_labels:
-                        raise RuntimeError(
-                            f"Inconsistent label_names "
-                            f"in {filename}"
-                        )
-
-        self.nevts = int(
-            total_events
-        )
-
-        self.class_counts = class_counts
 
         self.steps_per_epoch = max(
             1,
@@ -472,15 +445,30 @@ class AliceNPZDataLoader:
             // self.batch_size,
         )
 
-        print()
-        print("Model input:")
-        print("  particles:       ", self.num_part)
-        print("  particle feats:  ", self.num_feat)
-        print("  jet feats:       ", self.num_jet)
-        print("  classes:         ", self.num_classes)
+
+        # ====================================================
+        # PRINT
+        # ====================================================
 
         print()
-        print("Particle feature names:")
+        print("=" * 72)
+        print("ALICE NPZ DATASET -- OMNILEARN PREPROCESSING")
+        print("=" * 72)
+
+        print("split:          ", self.split)
+        print("directory:      ", self.path)
+        print("files:          ", len(all_files))
+
+        print()
+        print("Model input:")
+        print("  particles:      ", self.num_part)
+        print("  particle feats: ", self.num_feat)
+        print("  jet feats:      ", self.num_jet)
+        print("  classes:        ", self.num_classes)
+
+        print()
+        print("Particle features:")
+
         for i, name in enumerate(
             self.feature_names
         ):
@@ -489,16 +477,23 @@ class AliceNPZDataLoader:
             )
 
         print()
-        print("Jet feature names:")
+        print("PET jet features:")
+
         for i, name in enumerate(
             self.jet_feature_names
         ):
             print(
-                f"  [{i:2d}] {name}"
+                f"  [{i}] {name}"
             )
 
         print()
+        print(
+            "Absolute jet_phi: NOT USED by PET"
+        )
+
+        print()
         print("Labels:")
+
         for i, name in enumerate(
             self.label_names
         ):
@@ -508,96 +503,464 @@ class AliceNPZDataLoader:
             )
 
         print()
-        print("PET local coordinates:")
-        print(
-            "  coordinate 0:",
-            self.feature_names[
-                self.point_eta_index
-            ],
-            f"(index {self.point_eta_index})",
-        )
-        print(
-            "  coordinate 1:",
-            self.feature_names[
-                self.point_phi_index
-            ],
-            f"(index {self.point_phi_index})",
-        )
+        print("Events:       ", f"{self.nevts:,}")
+        print("Batch:        ", self.batch_size)
+        print("Steps/epoch:  ", self.steps_per_epoch)
 
         print()
-        print("Events:          ", f"{self.nevts:,}")
-        print("Batch:           ", self.batch_size)
-        print("Steps/epoch:     ", self.steps_per_epoch)
         print(
-            "Sampling weights:",
-            "stored in NPZ but NOT used for training",
+            "Preprocessing:"
         )
+        print(
+            "  deta -> hemisphere folded"
+        )
+        print(
+            "  log_pt_rel -> log(1 - pt_i/pt_jet)"
+        )
+        print(
+            "  log_e_rel  -> log(1 - E_i/E_jet)"
+        )
+        print(
+            "  first 7 -> original OmniLearn normalization"
+        )
+        print(
+            "  PID -> ClosestMatch isPion/isKaon/isProton"
+        )
+        print(
+            "  jet -> ALICE train normalization"
+        )
+
         print("=" * 72)
         print()
 
+
     # ========================================================
-    # GENERATE ONE FILE
+    # RECONSTRUCTED PID FLAGS
+    #
+    # Python equivalent of JetHadronsPid::getPid().
     # ========================================================
 
-    def _build_model_inputs(self, raw_particles, raw_jet, mask_bool, data):
-        """Build the requested 10 particle and 4 jet input features.
+    def _build_pid_flags(
+        self,
+        raw,
+        mask_bool,
+    ):
 
-        PID Method 0 (ClosestMatch): use |TPC n-sigma| when TOF is absent;
-        otherwise use sqrt(TPC^2 + TOF^2).  The closest pi/K/p hypothesis is
-        one-hot encoded only if its distance is strictly below 3.
-        """
-        if self.feature_mode == "raw15":
-            particles = np.where(
-                mask_bool[..., None], raw_particles, 0.0
-            ).astype(np.float32)
-            return particles, raw_jet.astype(np.float32)
+        fi = self.feature_index
 
-        index = self._raw_feature_index
-        kin = np.stack(
-            [raw_particles[..., index[name]] for name in self.OUTPUT_FEATURE_NAMES[:7]],
-            axis=-1,
+        # ----------------------------------------------------
+        # constituent pT
+        #
+        # raw feature 3 = log(part_pt)
+        # ----------------------------------------------------
+
+        pt = np.exp(
+            np.clip(
+                raw[..., fi["log_part_pt"]],
+                -50.0,
+                20.0,
+            )
         ).astype(np.float32)
-        tpc = np.stack(
-            [raw_particles[..., index[f"TpcNSigma{x}"]] for x in self.PID_SPECIES],
-            axis=-1,
-        ).astype(np.float32)
-        tof = np.stack(
-            [raw_particles[..., index[f"TofNSigma{x}"]] for x in self.PID_SPECIES],
-            axis=-1,
-        ).astype(np.float32)
-        has_tof = raw_particles[..., index["HasTOF"]] > 0.5
-        use_tof = has_tof & np.all(np.isfinite(tof), axis=-1)
-        distance = np.where(use_tof[..., None], np.hypot(tpc, tof), np.abs(tpc))
-        distance = np.where(np.isfinite(distance), distance, np.inf)
-        closest = np.argmin(distance, axis=-1)
-        accepted = (
-            np.take_along_axis(distance, closest[..., None], axis=-1)[..., 0]
-            < self.PID_THRESHOLD
-        ) & mask_bool
-        pid = np.zeros((*closest.shape, 3), dtype=np.float32)
-        for species_index in range(3):
-            pid[..., species_index] = accepted & (closest == species_index)
 
-        particles = np.concatenate([kin, pid], axis=-1)
-        particles = np.where(mask_bool[..., None], particles, 0.0)
-        particles = np.nan_to_num(particles, nan=0.0, posinf=0.0, neginf=0.0)
 
-        if "n_constituents_total" in data.files:
-            n_constituents = np.asarray(data["n_constituents_total"], dtype=np.float32)
+        # ----------------------------------------------------
+        # raw TPC
+        # ----------------------------------------------------
+
+        tpc_pi = raw[
+            ...,
+            fi["TpcNSigmaPi"]
+        ].astype(np.float32)
+
+        tpc_ka = raw[
+            ...,
+            fi["TpcNSigmaKa"]
+        ].astype(np.float32)
+
+        tpc_pr = raw[
+            ...,
+            fi["TpcNSigmaPr"]
+        ].astype(np.float32)
+
+
+        # ----------------------------------------------------
+        # raw TOF
+        # ----------------------------------------------------
+
+        tof_pi = raw[
+            ...,
+            fi["TofNSigmaPi"]
+        ].astype(np.float32)
+
+        tof_ka = raw[
+            ...,
+            fi["TofNSigmaKa"]
+        ].astype(np.float32)
+
+        tof_pr = raw[
+            ...,
+            fi["TofNSigmaPr"]
+        ].astype(np.float32)
+
+
+        has_tof = (
+            raw[
+                ...,
+                fi["HasTOF"]
+            ] > 0.5
+        )
+
+
+        # ----------------------------------------------------
+        # Missing TPC in QGML is represented by -999.
+        #
+        # abs(-999) -> huge distance, which is equivalent
+        # to an invalid PID hypothesis.
+        # ----------------------------------------------------
+
+        valid_tpc = (
+            (tpc_pi > -900.0)
+            & (tpc_ka > -900.0)
+            & (tpc_pr > -900.0)
+            & np.isfinite(tpc_pi)
+            & np.isfinite(tpc_ka)
+            & np.isfinite(tpc_pr)
+        )
+
+        valid_tof = (
+            has_tof
+            & np.isfinite(tof_pi)
+            & np.isfinite(tof_ka)
+            & np.isfinite(tof_pr)
+        )
+
+
+        buffer = np.float32(999.0)
+
+
+        # ====================================================
+        # Helper:
+        #
+        # For a given species-specific pT threshold:
+        #
+        # low pT:
+        #     |TPC nSigma|
+        #
+        # high pT + TOF:
+        #     sqrt(TPC^2 + TOF^2)
+        #
+        # high pT without TOF:
+        #     999
+        #
+        # This reproduces jetHadronsPid.cxx.
+        # ====================================================
+
+        def distances(threshold):
+
+            low_pt = (
+                pt < threshold
+            )
+
+            d_pi = np.full(
+                pt.shape,
+                buffer,
+                dtype=np.float32,
+            )
+
+            d_ka = np.full(
+                pt.shape,
+                buffer,
+                dtype=np.float32,
+            )
+
+            d_pr = np.full(
+                pt.shape,
+                buffer,
+                dtype=np.float32,
+            )
+
+
+            # -------------------------------
+            # TPC-only region
+            # -------------------------------
+
+            use_tpc = (
+                low_pt
+                & valid_tpc
+                & mask_bool
+            )
+
+            d_pi[use_tpc] = np.abs(
+                tpc_pi[use_tpc]
+            )
+
+            d_ka[use_tpc] = np.abs(
+                tpc_ka[use_tpc]
+            )
+
+            d_pr[use_tpc] = np.abs(
+                tpc_pr[use_tpc]
+            )
+
+
+            # -------------------------------
+            # TPC + TOF region
+            # -------------------------------
+
+            use_combined = (
+                (~low_pt)
+                & valid_tpc
+                & valid_tof
+                & mask_bool
+            )
+
+            d_pi[use_combined] = np.hypot(
+                tpc_pi[use_combined],
+                tof_pi[use_combined],
+            )
+
+            d_ka[use_combined] = np.hypot(
+                tpc_ka[use_combined],
+                tof_ka[use_combined],
+            )
+
+            d_pr[use_combined] = np.hypot(
+                tpc_pr[use_combined],
+                tof_pr[use_combined],
+            )
+
+            return (
+                d_pi,
+                d_ka,
+                d_pr,
+            )
+
+
+        # ====================================================
+        # Species-specific distance triplets
+        # ====================================================
+
+        (
+            dForPionsPi,
+            dForPionsKa,
+            dForPionsPr,
+        ) = distances(
+            self.PID_PT_THRESHOLD_PI
+        )
+
+        (
+            dForKaonsPi,
+            dForKaonsKa,
+            dForKaonsPr,
+        ) = distances(
+            self.PID_PT_THRESHOLD_KA
+        )
+
+        (
+            dForProtonsPi,
+            dForProtonsKa,
+            dForProtonsPr,
+        ) = distances(
+            self.PID_PT_THRESHOLD_PR
+        )
+
+
+        # ====================================================
+        # Acceptance
+        # ====================================================
+
+        isPiMatch = (
+            dForPionsPi
+            <= self.PID_NSIGMA_CUT_PI
+        )
+
+        isKaMatch = (
+            dForKaonsKa
+            <= self.PID_NSIGMA_CUT_KA
+        )
+
+        isPrMatch = (
+            dForProtonsPr
+            <= self.PID_NSIGMA_CUT_PR
+        )
+
+
+        is_pion = np.zeros(
+            pt.shape,
+            dtype=bool,
+        )
+
+        is_kaon = np.zeros(
+            pt.shape,
+            dtype=bool,
+        )
+
+        is_proton = np.zeros(
+            pt.shape,
+            dtype=bool,
+        )
+
+
+        # ====================================================
+        # METHOD 0: ClosestMatch
+        # ====================================================
+
+        if self.PID_METHOD == 0:
+
+            is_pion = (
+                isPiMatch
+                & (
+                    dForPionsPi
+                    < dForPionsKa
+                )
+                & (
+                    dForPionsPi
+                    < dForPionsPr
+                )
+            )
+
+            is_kaon = (
+                isKaMatch
+                & (
+                    dForKaonsKa
+                    < dForKaonsPi
+                )
+                & (
+                    dForKaonsKa
+                    < dForKaonsPr
+                )
+            )
+
+            is_proton = (
+                isPrMatch
+                & (
+                    dForProtonsPr
+                    < dForProtonsPi
+                )
+                & (
+                    dForProtonsPr
+                    < dForProtonsKa
+                )
+            )
+
+
+        # ====================================================
+        # METHOD 1: ExclusiveMatch
+        # ====================================================
+
+        elif self.PID_METHOD == 1:
+
+            is_pion = (
+                isPiMatch
+                & ~isKaMatch
+                & ~isPrMatch
+            )
+
+            is_kaon = (
+                isKaMatch
+                & ~isPiMatch
+                & ~isPrMatch
+            )
+
+            is_proton = (
+                isPrMatch
+                & ~isPiMatch
+                & ~isKaMatch
+            )
+
+
+        # ====================================================
+        # METHOD 2: RejectionBased
+        # ====================================================
+
+        elif self.PID_METHOD == 2:
+
+            is_kaon = (
+                isKaMatch
+                & (
+                    dForKaonsPi
+                    > self.PID_REJECTION_SIGMA
+                )
+                & (
+                    dForKaonsPr
+                    > self.PID_REJECTION_SIGMA
+                )
+            )
+
+            is_pion = (
+                isPiMatch
+                & (
+                    dForPionsKa
+                    > self.PID_REJECTION_SIGMA
+                )
+                & (
+                    dForPionsPr
+                    > self.PID_REJECTION_SIGMA
+                )
+            )
+
+            is_proton = (
+                isPrMatch
+                & (
+                    dForProtonsPi
+                    > self.PID_REJECTION_SIGMA
+                )
+                & (
+                    dForProtonsKa
+                    > self.PID_REJECTION_SIGMA
+                )
+            )
+
         else:
-            n_constituents = np.sum(mask_bool, axis=1, dtype=np.float32)
 
-        jet_index = self._raw_jet_feature_index
-        jet = np.stack(
+            raise ValueError(
+                "ALICE_PID_METHOD must be "
+                "0, 1 or 2; got "
+                f"{self.PID_METHOD}"
+            )
+
+
+        # ====================================================
+        # Species-specific physical pT ranges
+        # ====================================================
+
+        is_pion &= (
+            (pt >= self.PID_MIN_PT_PI)
+            & (pt <= self.PID_MAX_PT_PI)
+        )
+
+        is_kaon &= (
+            (pt >= self.PID_MIN_PT_KA)
+            & (pt <= self.PID_MAX_PT_KA)
+        )
+
+        is_proton &= (
+            (pt >= self.PID_MIN_PT_PR)
+            & (pt <= self.PID_MAX_PT_PR)
+        )
+
+
+        # Padding must never be identified.
+        is_pion &= mask_bool
+        is_kaon &= mask_bool
+        is_proton &= mask_bool
+
+
+        pid_flags = np.stack(
             [
-                raw_jet[:, jet_index["jet_pt"]],
-                raw_jet[:, jet_index["jet_eta"]],
-                raw_jet[:, jet_index["jet_mass"]],
-                n_constituents,
+                is_pion,
+                is_kaon,
+                is_proton,
             ],
             axis=-1,
         ).astype(np.float32)
-        return particles.astype(np.float32), jet
+
+        return pid_flags
+
+
+    # ========================================================
+    # PREPROCESS ONE FILE
+    # ========================================================
 
     def single_file_generator(
         self,
@@ -612,10 +975,10 @@ class AliceNPZDataLoader:
         with np.load(
             file_path,
             allow_pickle=False,
-        ) as data:
+        ) as d:
 
-            raw_particles = np.asarray(
-                data["X"][
+            raw = np.asarray(
+                d["X"][
                     :,
                     :self.num_part,
                     :
@@ -624,7 +987,7 @@ class AliceNPZDataLoader:
             )
 
             mask_bool = np.asarray(
-                data["mask"][
+                d["mask"][
                     :,
                     :self.num_part
                 ],
@@ -632,68 +995,290 @@ class AliceNPZDataLoader:
             )
 
             labels = np.asarray(
-                data["y"],
+                d["y"],
                 dtype=np.int64,
             )
 
             raw_jet = np.asarray(
-                data["jet_features"],
+                d["jet_features"],
                 dtype=np.float32,
             )
 
-            n = len(labels)
-
-            if raw_particles.shape[0] != n:
-                raise ValueError(
-                    f"{file_path}: X/y event count mismatch"
-                )
-
-            if mask_bool.shape[0] != n:
-                raise ValueError(
-                    f"{file_path}: mask/y event count mismatch"
-                )
-
-            if raw_jet.shape[0] != n:
-                raise ValueError(
-                    f"{file_path}: jet_features/y "
-                    f"event count mismatch"
-                )
-
-            particles, jet = self._build_model_inputs(
-                raw_particles, raw_jet, mask_bool, data
+            nconst = np.asarray(
+                d["n_constituents_total"],
+                dtype=np.float32,
             )
 
-            # Coordinates used by PET local neighborhood.
-            points = np.stack(
+
+            # =================================================
+            # RAW JET VARIABLES
+            # =================================================
+
+            jet_pt = raw_jet[
+                :,
+                self.jet_index["jet_pt"]
+            ]
+
+            jet_eta = raw_jet[
+                :,
+                self.jet_index["jet_eta"]
+            ]
+
+            jet_mass = raw_jet[
+                :,
+                self.jet_index["jet_mass"]
+            ]
+
+
+            # =================================================
+            # PARTICLES
+            # =================================================
+
+            particles = raw.copy()
+
+
+            # -------------------------------------------------
+            # 0. deta
+            #
+            # OmniLearn folds eta hemisphere:
+            #
+            # (eta_i - eta_jet) * sign(eta_jet)
+            # -------------------------------------------------
+
+            eta_sign = np.where(
+                jet_eta >= 0.0,
+                1.0,
+                -1.0,
+            ).astype(np.float32)
+
+            particles[..., 0] = (
+                particles[..., 0]
+                * eta_sign[:, None]
+            )
+
+
+            # -------------------------------------------------
+            # 2. log_part_pt_rel
+            #
+            # stored NPZ:
+            # log(pt_i / pt_jet)
+            #
+            # desired OmniLearn:
+            # log(1 - pt_i / pt_jet)
+            # -------------------------------------------------
+
+            pt_fraction = np.exp(
+                np.clip(
+                    particles[..., 2],
+                    -50.0,
+                    20.0,
+                )
+            )
+
+            # Exact OmniLearn behaviour:
+            # log(1 - pt_i/pt_jet), but invalid/non-positive
+            # arguments are filled with 0.
+            pt_rel_argument = (
+                1.0 - pt_fraction
+            )
+
+            log_pt_rel = np.zeros_like(
+                pt_rel_argument,
+                dtype=np.float32,
+            )
+
+            valid_pt_rel = (
+                pt_rel_argument > 0.0
+            )
+
+            log_pt_rel[valid_pt_rel] = np.log(
+                pt_rel_argument[
+                    valid_pt_rel
+                ]
+            ).astype(np.float32)
+
+            particles[..., 2] = log_pt_rel
+
+
+            # -------------------------------------------------
+            # 4. log_part_e_rel
+            #
+            # stored NPZ:
+            # log(E_i / E_jet)
+            #
+            # desired OmniLearn:
+            # log(1 - E_i / E_jet)
+            # -------------------------------------------------
+
+            e_fraction = np.exp(
+                np.clip(
+                    particles[..., 4],
+                    -50.0,
+                    20.0,
+                )
+            )
+
+            # Exact OmniLearn behaviour:
+            # log(1 - E_i/E_jet), invalid/non-positive
+            # arguments are filled with 0.
+            e_rel_argument = (
+                1.0 - e_fraction
+            )
+
+            log_e_rel = np.zeros_like(
+                e_rel_argument,
+                dtype=np.float32,
+            )
+
+            valid_e_rel = (
+                e_rel_argument > 0.0
+            )
+
+            log_e_rel[valid_e_rel] = np.log(
+                e_rel_argument[
+                    valid_e_rel
+                ]
+            ).astype(np.float32)
+
+            particles[..., 4] = log_e_rel
+
+
+            # =================================================
+            # ORIGINAL OMNILEARN NORMALIZATION:
+            # first seven features
+            # =================================================
+
+            # Preserve the OmniLearn feature definitions,
+            # but normalize them using ALICE TRAIN statistics.
+            particles[..., :7] = (
+                particles[..., :7]
+                - self.kin_mean[
+                    None,
+                    None,
+                    :
+                ]
+            ) / self.kin_std[
+                None,
+                None,
+                :
+            ]
+
+
+            # =================================================
+            # COMPRESSED PID REPRESENTATION
+            #
+            # Replace raw detector PID response with:
+            #
+            #   isPion
+            #   isKaon
+            #   isProton
+            #
+            # Final particle representation has 10 features:
+            #   7 kinematics + 3 PID flags
+            # =================================================
+
+            pid_flags = self._build_pid_flags(
+                raw,
+                mask_bool,
+            )
+
+            particles = np.concatenate(
                 [
-                    particles[
-                        ...,
-                        self.point_eta_index
-                    ],
-                    particles[
-                        ...,
-                        self.point_phi_index
-                    ],
+                    particles[..., :7],
+                    pid_flags,
                 ],
                 axis=-1,
             ).astype(np.float32)
 
-            points = np.where(
-                mask_bool[..., None],
-                points,
-                0.0,
+
+            # =================================================
+            # CLEAN / PADDING
+            # =================================================
+
+            particles = np.nan_to_num(
+                particles,
+                nan=0.0,
+                posinf=0.0,
+                neginf=0.0,
             ).astype(np.float32)
 
-            mask = mask_bool.astype(
-                np.float32
+            particles *= (
+                mask_bool[..., None]
+                .astype(np.float32)
             )
 
+
+            # =================================================
+            # PET LOCAL COORDINATES
+            #
+            # normalized deta, dphi
+            # =================================================
+
+            points = particles[
+                ...,
+                :2
+            ].astype(np.float32)
+
+
+            # =================================================
+            # JET INPUT
+            #
+            # IMPORTANT:
+            #
+            # jet_pt
+            # jet_eta
+            # jet_mass
+            # NConstituents
+            #
+            # NO absolute jet_phi
+            # =================================================
+
+            jet = np.stack(
+                [
+                    jet_pt,
+                    jet_eta,
+                    jet_mass,
+                    nconst,
+                ],
+                axis=-1,
+            ).astype(np.float32)
+
+            jet = (
+                jet
+                - self.jet_mean[
+                    None,
+                    :
+                ]
+            ) / self.jet_std[
+                None,
+                :
+            ]
+
+            jet = np.nan_to_num(
+                jet,
+                nan=0.0,
+                posinf=0.0,
+                neginf=0.0,
+            ).astype(np.float32)
+
+
+            # =================================================
+            # LABELS
+            # =================================================
+
             labels_onehot = np.eye(
-                self.num_classes,
+                2,
                 dtype=np.float32,
             )[labels]
 
-            for i in range(n):
+
+            # =================================================
+            # YIELD EVENTS
+            # =================================================
+
+            for i in range(
+                len(labels)
+            ):
 
                 yield (
                     {
@@ -704,7 +1289,11 @@ class AliceNPZDataLoader:
                             points[i],
 
                         "input_mask":
-                            mask[i],
+                            mask_bool[
+                                i
+                            ].astype(
+                                np.float32
+                            ),
 
                         "input_jet":
                             jet[i],
@@ -712,8 +1301,9 @@ class AliceNPZDataLoader:
                     labels_onehot[i],
                 )
 
+
     # ========================================================
-    # GENERATOR ACROSS FILES
+    # MULTI-FILE GENERATOR
     # ========================================================
 
     def generator(self):
@@ -727,13 +1317,14 @@ class AliceNPZDataLoader:
                 files
             )
 
-        for file_path in files:
+        for filename in files:
 
             yield from (
                 self.single_file_generator(
-                    file_path
+                    filename
                 )
             )
+
 
     # ========================================================
     # TF.DATA
@@ -741,55 +1332,54 @@ class AliceNPZDataLoader:
 
     def make_tfdata(self):
 
-        dataset = tf.data.Dataset.from_generator(
+        dataset = (
+            tf.data.Dataset
+            .from_generator(
+                self.generator,
 
-            self.generator,
-
-            output_signature=(
-
-                {
-                    "input_features":
-                        tf.TensorSpec(
-                            shape=(
-                                self.num_part,
-                                self.num_feat,
+                output_signature=(
+                    {
+                        "input_features":
+                            tf.TensorSpec(
+                                shape=(
+                                    self.num_part,
+                                    self.num_feat,
+                                ),
+                                dtype=tf.float32,
                             ),
-                            dtype=tf.float32,
-                        ),
 
-                    "input_points":
-                        tf.TensorSpec(
-                            shape=(
-                                self.num_part,
-                                2,
+                        "input_points":
+                            tf.TensorSpec(
+                                shape=(
+                                    self.num_part,
+                                    2,
+                                ),
+                                dtype=tf.float32,
                             ),
-                            dtype=tf.float32,
-                        ),
 
-                    "input_mask":
-                        tf.TensorSpec(
-                            shape=(
-                                self.num_part,
+                        "input_mask":
+                            tf.TensorSpec(
+                                shape=(
+                                    self.num_part,
+                                ),
+                                dtype=tf.float32,
                             ),
-                            dtype=tf.float32,
-                        ),
 
-                    "input_jet":
-                        tf.TensorSpec(
-                            shape=(
-                                self.num_jet,
+                        "input_jet":
+                            tf.TensorSpec(
+                                shape=(
+                                    self.num_jet,
+                                ),
+                                dtype=tf.float32,
                             ),
-                            dtype=tf.float32,
-                        ),
-                },
+                    },
 
-                tf.TensorSpec(
-                    shape=(
-                        self.num_classes,
+                    tf.TensorSpec(
+                        shape=(2,),
+                        dtype=tf.float32,
                     ),
-                    dtype=tf.float32,
                 ),
-            ),
+            )
         )
 
         if self.split == "train":

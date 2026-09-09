@@ -45,7 +45,6 @@ def main():
 
     loader = AliceNPZDataLoader(
         str(TEST_DIR), split="test", batch_size=BATCH_SIZE, rank=0, size=1,
-        feature_mode="closestmatch10",
     )
     model = PET(
         num_feat=loader.num_feat, num_jet=loader.num_jet,
@@ -58,22 +57,23 @@ def main():
     prediction_output = model.predict(
         loader.make_tfdata().map(add_zero_time), verbose=1
     )
-    probabilities = (
+    logits = np.asarray(
         prediction_output[0]
         if isinstance(prediction_output, (tuple, list))
         else prediction_output
     )
-    p_gluon = np.asarray(probabilities)[:, 1]
 
-    labels, jets, nconst, pid_fractions, event_keys = [], [], [], [], []
+    shifted_logits = logits - logits.max(axis=1, keepdims=True)
+    probabilities = np.exp(shifted_logits)
+    probabilities /= probabilities.sum(axis=1, keepdims=True)
+
+    p_gluon = probabilities[:, 1]
+    labels, jets, nconst, event_keys = [], [], [], []
     for filename in loader.files:
         with np.load(filename, allow_pickle=False) as data:
             raw_x = np.asarray(data["X"][:, :loader.num_part], dtype=np.float32)
             mask = np.asarray(data["mask"][:, :loader.num_part], dtype=bool)
             raw_jet = np.asarray(data["jet_features"], dtype=np.float32)
-            transformed, _ = loader._build_model_inputs(raw_x, raw_jet, mask, data)
-            valid = np.maximum(mask.sum(axis=1, keepdims=True), 1)
-            pid_fractions.append(transformed[:, :, 7:10].sum(axis=1) / valid)
             labels.append(np.asarray(data["y"], dtype=np.int64))
             jets.append(raw_jet)
             nconst.append(np.asarray(
@@ -88,7 +88,7 @@ def main():
     y_true = np.concatenate(labels)
     jet_raw = np.concatenate(jets)
     n_constituents = np.concatenate(nconst)
-    pid_fraction = np.concatenate(pid_fractions)
+    pid_fraction = np.zeros((len(y_true), 3), dtype=np.float32)
     event_key = np.concatenate(event_keys)
     if len(y_true) != len(p_gluon):
         raise RuntimeError(

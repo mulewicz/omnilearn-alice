@@ -4,8 +4,8 @@ from pathlib import Path
 import numpy as np
 
 
-ROOT = Path.home() / "OmniLearn"
-TRAIN_DIR = ROOT / "train"
+ROOT = Path(__file__).resolve().parents[1]
+TRAIN_DIR = ROOT / "data" / "qgml_finetune" / "splits" / "train"
 OUT = ROOT / "data" / "alice_normalization.npz"
 
 files = sorted(TRAIN_DIR.glob("*.npz"))
@@ -57,6 +57,14 @@ def update_stats(count, mean, M2, x):
 jet_count = 0
 jet_mean = np.zeros(4, dtype=np.float64)
 jet_M2 = np.zeros(4, dtype=np.float64)
+
+
+# Particle kinematics after the same ALICE -> OmniLearn transformation used
+# in AliceNPZDataLoader.  PID n-sigma values are deliberately excluded: the
+# ClosestMatch PID decision uses their physical n-sigma scale and cut at 3.
+kin_count = 0
+kin_mean = np.zeros(7, dtype=np.float64)
+kin_M2 = np.zeros(7, dtype=np.float64)
 
 
 # TPC PID: all valid constituents
@@ -119,11 +127,55 @@ for filename in files:
             axis=-1
         )
 
+        J = J[np.all(np.isfinite(J), axis=1)]
+
         jet_count, jet_mean, jet_M2 = update_stats(
             jet_count,
             jet_mean,
             jet_M2,
             J
+        )
+
+        # ---------------------------
+        # PARTICLE KINEMATICS
+        # ---------------------------
+        # Input features 0..6 are:
+        # deta, dphi, log(pt_i/pt_jet), log(pt_i), log(E_i/E_jet),
+        # log(E_i), part_hyp.  Reproduce the loader transform before
+        # computing train-only normalization statistics.
+        kin = X[:, :, :7].copy()
+
+        eta_sign = np.where(
+            jet_features[:, i_eta] >= 0.0,
+            1.0,
+            -1.0,
+        )
+        kin[:, :, 0] *= eta_sign[:, None]
+
+        pt_fraction = np.exp(np.clip(kin[:, :, 2], -50.0, 20.0))
+        pt_argument = 1.0 - pt_fraction
+        kin[:, :, 2] = np.where(
+            pt_argument > 0.0,
+            np.log(np.maximum(pt_argument, 1e-30)),
+            0.0,
+        )
+
+        e_fraction = np.exp(np.clip(kin[:, :, 4], -50.0, 20.0))
+        e_argument = 1.0 - e_fraction
+        kin[:, :, 4] = np.where(
+            e_argument > 0.0,
+            np.log(np.maximum(e_argument, 1e-30)),
+            0.0,
+        )
+
+        kin = kin[mask]
+        kin = kin[np.all(np.isfinite(kin), axis=1)]
+
+        kin_count, kin_mean, kin_M2 = update_stats(
+            kin_count,
+            kin_mean,
+            kin_M2,
+            kin,
         )
 
         # ---------------------------
@@ -220,6 +272,10 @@ jet_std = np.sqrt(
     jet_M2 / max(jet_count - 1, 1)
 )
 
+kin_std = np.sqrt(
+    kin_M2 / max(kin_count - 1, 1)
+)
+
 tpc_std = np.sqrt(
     tpc_M2 / max(tpc_count - 1, 1)
 )
@@ -233,6 +289,12 @@ tof_std = np.sqrt(
 jet_std = np.where(
     jet_std > 1e-8,
     jet_std,
+    1.0
+)
+
+kin_std = np.where(
+    kin_std > 1e-8,
+    kin_std,
     1.0
 )
 
@@ -255,6 +317,9 @@ np.savez(
     jet_mean=jet_mean.astype(np.float32),
     jet_std=jet_std.astype(np.float32),
 
+    kin_mean=kin_mean.astype(np.float32),
+    kin_std=kin_std.astype(np.float32),
+
     tpc_mean=tpc_mean.astype(np.float32),
     tpc_std=tpc_std.astype(np.float32),
 
@@ -273,6 +338,13 @@ print("JET:")
 print("names = jet_pt, jet_eta, jet_mass, NConstituents")
 print("mean =", jet_mean)
 print("std  =", jet_std)
+
+print()
+print("PARTICLE KINEMATICS:")
+print("names = deta, dphi, log_pt_rel, log_pt, log_e_rel, log_e, part_hyp")
+print("count =", kin_count)
+print("mean =", kin_mean)
+print("std  =", kin_std)
 
 print()
 print("TPC:")

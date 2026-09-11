@@ -31,7 +31,8 @@ LR_FACTOR="${LR_FACTOR:-10}"
 WARM_EPOCHS="${WARM_EPOCHS:-3}"
 STOP_EPOCHS="${STOP_EPOCHS:-3}"
 WD="${WD:-0.1}"
-DROP="${DROP:-0.10}"
+DROP="${DROP:-0.0}"
+BALANCE="${BALANCE:-0}"
 
 NID="${NID:-0}"
 
@@ -114,7 +115,7 @@ echo "  warm epochs   = $WARM_EPOCHS"
 echo "  early stop    = $STOP_EPOCHS"
 echo "  weight decay  = $WD"
 echo "  dropout       = $DROP"
-echo "  train balance = 1:1 quark/gluon"
+echo "  train balance = $BALANCE (1 enables 1:1 quark/gluon)"
 echo "  GPU           = $CUDA_VISIBLE_DEVICES"
 
 echo
@@ -142,6 +143,11 @@ echo
 
 cd "$OMNILEARN_ROOT/scripts"
 
+BALANCE_ARGS=()
+if [[ "$BALANCE" == "1" ]]; then
+    BALANCE_ARGS+=(--alice_balance_classes)
+fi
+
 
 python -u train.py \
     --dataset aliceqg \
@@ -158,6 +164,6 @@ python -u train.py \
     --stop_epoch "$STOP_EPOCHS" \
     --wd "$WD" \
     --drop_probability "$DROP" \
-    --alice_balance_classes \
+    "${BALANCE_ARGS[@]}" \
     --nid "$NID" \
     2>&1 | tee "$LOG_FILE"

@@ -123,6 +123,7 @@ class AliceNPZDataLoader:
         size=1,
         max_num_particles=150,
         balance_classes=False,
+        feature_mode="closestmatch10",
     ):
 
         self.path = os.path.abspath(path)
@@ -138,6 +139,13 @@ class AliceNPZDataLoader:
         self.max_num_particles = int(
             max_num_particles
         )
+
+        if feature_mode not in {"closestmatch10", "detector16"}:
+            raise ValueError(
+                "feature_mode must be 'closestmatch10' or 'detector16', "
+                f"got {feature_mode!r}"
+            )
+        self.feature_mode = feature_mode
 
         # Balance is a training-only operation.  Validation and test retain
         # their natural class composition for an unbiased evaluation.
@@ -303,10 +311,7 @@ class AliceNPZDataLoader:
                     f"features, got {self.raw_num_feat}"
                 )
 
-            # Model representation:
-            # 7 kinematic features
-            # + isPion/isKaon/isProton
-            self.num_feat = 10
+            self.num_feat = 10 if self.feature_mode == "closestmatch10" else 16
 
             self.raw_feature_names = [
                 str(x)
@@ -336,10 +341,21 @@ class AliceNPZDataLoader:
             "log_part_e_rel",
             "log_part_e",
             "part_hyp",
-            "isPion",
-            "isKaon",
-            "isProton",
         ]
+        if self.feature_mode == "closestmatch10":
+            self.feature_names += ["isPion", "isKaon", "isProton"]
+        else:
+            self.feature_names += [
+                "tpc_nsigma_pi_clipped",
+                "tpc_nsigma_k_clipped",
+                "tpc_nsigma_p_clipped",
+                "tof_nsigma_pi_clipped",
+                "tof_nsigma_k_clipped",
+                "tof_nsigma_p_clipped",
+                "tof_beta_minus_one",
+                "has_tpc",
+                "has_tof",
+            ]
 
         self.jet_feature_names = [
             "jet_pt",
@@ -535,7 +551,7 @@ class AliceNPZDataLoader:
             "  first 7 -> original OmniLearn normalization"
         )
         print(
-            "  PID -> ClosestMatch isPion/isKaon/isProton"
+            f"  detector representation -> {self.feature_mode}"
         )
         print(
             "  jet -> ALICE train normalization"
@@ -969,6 +985,55 @@ class AliceNPZDataLoader:
         return pid_flags
 
 
+    def _build_detector_features(self, raw, mask_bool):
+        """Continuous detector response with explicit missing-readout masks.
+
+        n-sigma is already in detector units, so it is clipped but never
+        standardized.  The -999 missing-value sentinel is mapped to zero and
+        accompanied by has_tpc/has_tof, making zero an unambiguous placeholder.
+        """
+        fi = self.feature_index
+
+        tpc = np.stack(
+            [raw[..., fi[name]] for name in ("TpcNSigmaPi", "TpcNSigmaKa", "TpcNSigmaPr")],
+            axis=-1,
+        ).astype(np.float32)
+        tof = np.stack(
+            [raw[..., fi[name]] for name in ("TofNSigmaPi", "TofNSigmaKa", "TofNSigmaPr")],
+            axis=-1,
+        ).astype(np.float32)
+        beta = raw[..., fi["TofBeta"]].astype(np.float32)
+        has_tof_input = raw[..., fi["HasTOF"]] > 0.5
+
+        has_tpc = (
+            np.all(np.isfinite(tpc), axis=-1)
+            & np.all(tpc > -900.0, axis=-1)
+            & mask_bool
+        )
+        has_tof = (
+            has_tof_input
+            & np.all(np.isfinite(tof), axis=-1)
+            & np.all(tof > -900.0, axis=-1)
+            & np.isfinite(beta)
+            & mask_bool
+        )
+
+        tpc = np.where(has_tpc[..., None], np.clip(tpc, -5.0, 5.0), 0.0)
+        tof = np.where(has_tof[..., None], np.clip(tof, -5.0, 5.0), 0.0)
+        beta = np.where(has_tof, np.clip(beta, 0.0, 1.5) - 1.0, 0.0)
+
+        return np.concatenate(
+            [
+                tpc,
+                tof,
+                beta[..., None],
+                has_tpc[..., None].astype(np.float32),
+                has_tof[..., None].astype(np.float32),
+            ],
+            axis=-1,
+        ).astype(np.float32)
+
+
     # ========================================================
     # PREPROCESS ONE FILE
     # ========================================================
@@ -1176,27 +1241,18 @@ class AliceNPZDataLoader:
 
 
             # =================================================
-            # COMPRESSED PID REPRESENTATION
-            #
-            # Replace raw detector PID response with:
-            #
-            #   isPion
-            #   isKaon
-            #   isProton
-            #
-            # Final particle representation has 10 features:
-            #   7 kinematics + 3 PID flags
+            # DETECTOR REPRESENTATION
             # =================================================
 
-            pid_flags = self._build_pid_flags(
-                raw,
-                mask_bool,
-            )
+            if self.feature_mode == "closestmatch10":
+                detector_features = self._build_pid_flags(raw, mask_bool)
+            else:
+                detector_features = self._build_detector_features(raw, mask_bool)
 
             particles = np.concatenate(
                 [
                     particles[..., :7],
-                    pid_flags,
+                    detector_features,
                 ],
                 axis=-1,
             ).astype(np.float32)

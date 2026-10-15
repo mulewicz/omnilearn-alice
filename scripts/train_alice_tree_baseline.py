@@ -60,6 +60,63 @@ def _stats(values: np.ndarray, available: np.ndarray) -> tuple[np.ndarray, list[
     return result, ["mean", "std", "q10", "q90", "available_fraction"]
 
 
+def _safe_fraction(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
+    """Per-jet fraction, returning NaN rather than inventing a zero."""
+    out = np.full(len(denominator), np.nan, dtype=np.float32)
+    np.divide(numerator, denominator, out=out, where=denominator > 0)
+    return out
+
+
+def _pid_summary(
+    scores: np.ndarray,
+    available: np.ndarray,
+    pt: np.ndarray,
+    source: str,
+) -> tuple[np.ndarray, list[str]]:
+    """Create cleaned ClosestMatch features for one detector PID source.
+
+    ``scores`` holds |n-sigma| for pi/K/p.  Only entries selected by
+    ``available`` may contribute.  Fractions use all valid constituents as
+    their denominator so detector coverage and PID composition are separate.
+    """
+    valid_count = available.sum(axis=1).astype(np.float32)
+    finite_scores = np.where(available[..., None], scores, np.inf)
+    minimum = finite_scores.min(axis=-1)
+    choice = finite_scores.argmin(axis=-1)
+    # log_part_pt stores log(pT): clipping avoids an outlier dominating every
+    # pT-weighted summary, without changing ordinary PID features.
+    weights = np.where(available, np.exp(np.clip(pt, -12.0, 12.0)), 0.0)
+    weight_sum = weights.sum(axis=1)
+    names, pieces = [], []
+
+    pieces.extend([valid_count[:, None], _safe_fraction(valid_count, valid_count)[:, None]])
+    names.extend([f"n_{source}_pid", f"fraction_{source}_pid"])
+
+    selected3 = available & (minimum < 3.0)
+    for threshold in (1.0, 2.0, 3.0):
+        selected = available & (minimum < threshold)
+        pieces.append(_safe_fraction(selected.sum(axis=1), valid_count)[:, None])
+        names.append(f"fraction_{source}_min_nsigma_lt_{int(threshold)}")
+        weighted = (weights * selected).sum(axis=1)
+        pieces.append(_safe_fraction(weighted, weight_sum)[:, None])
+        names.append(f"pt_weighted_fraction_{source}_min_nsigma_lt_{int(threshold)}")
+
+    for species, label in enumerate(("pi", "ka", "pr")):
+        selected = selected3 & (choice == species)
+        pieces.append(_safe_fraction(selected.sum(axis=1), valid_count)[:, None])
+        names.append(f"fraction_{source}_closest_{label}_nsigma_lt_3")
+        pieces.append(_safe_fraction((weights * selected).sum(axis=1), weight_sum)[:, None])
+        names.append(f"pt_weighted_fraction_{source}_closest_{label}_nsigma_lt_3")
+
+    min_clean = np.where(available, minimum, np.nan)
+    with np.errstate(invalid="ignore"):
+        mean_minimum = np.nanmean(min_clean, axis=1)
+    weighted_minimum = _safe_fraction(np.where(available, weights * minimum, 0.0).sum(axis=1), weight_sum)
+    pieces.extend([mean_minimum[:, None], weighted_minimum[:, None]])
+    names.extend([f"mean_{source}_min_nsigma", f"pt_weighted_mean_{source}_min_nsigma"])
+    return np.concatenate(pieces, axis=1).astype(np.float32), names
+
+
 def build_features(shard: Path) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Read one NPZ shard and create clean per-jet features."""
     with np.load(shard, allow_pickle=False) as data:
@@ -80,8 +137,11 @@ def build_features(shard: Path) -> tuple[np.ndarray, np.ndarray, list[str]]:
 
     # TPC is usable only if all three n-sigma values are non-sentinel.
     has_tpc = mask & np.all(raw[..., list(TPC_INDICES)] > -900.0, axis=-1)
-    pieces.append(has_tpc.mean(axis=1, dtype=np.float32)[:, None])
-    columns.append("has_tpc_fraction")
+    pieces.extend([
+        has_tpc.sum(axis=1, dtype=np.int16)[:, None],
+        has_tpc.mean(axis=1, dtype=np.float32)[:, None],
+    ])
+    columns.extend(["n_tpc_available", "has_tpc_fraction"])
     for idx in TPC_INDICES:
         values, suffixes = _stats(raw[..., idx], has_tpc)
         pieces.append(values)
@@ -93,12 +153,30 @@ def build_features(shard: Path) -> tuple[np.ndarray, np.ndarray, list[str]]:
         & (raw[..., 14] > 0.5)
         & np.all(raw[..., list(TOF_INDICES[:3])] > -900.0, axis=-1)
     )
-    pieces.append(has_tof.mean(axis=1, dtype=np.float32)[:, None])
-    columns.append("has_tof_fraction")
+    pieces.extend([
+        has_tof.sum(axis=1, dtype=np.int16)[:, None],
+        has_tof.mean(axis=1, dtype=np.float32)[:, None],
+    ])
+    columns.extend(["n_tof_available", "has_tof_fraction"])
     for idx in TOF_INDICES:
         values, suffixes = _stats(raw[..., idx], has_tof)
         pieces.append(values)
         columns.extend(f"{suffix}_{PARTICLE_NAMES[idx]}" for suffix in suffixes)
+
+    # Explicit, physically interpretable PID composition.  This is more useful
+    # to a tabular model than asking it to infer species fractions from means.
+    pt = raw[..., 3]
+    tpc_pid, tpc_names = _pid_summary(np.abs(raw[..., list(TPC_INDICES)]), has_tpc, pt, "tpc")
+    tof_pid, tof_names = _pid_summary(np.abs(raw[..., list(TOF_INDICES[:3])]), has_tof, pt, "tof")
+    both = has_tpc & has_tof
+    combined_scores = np.where(
+        both[..., None],
+        np.hypot(raw[..., list(TPC_INDICES)], raw[..., list(TOF_INDICES[:3])]),
+        np.where(has_tpc[..., None], np.abs(raw[..., list(TPC_INDICES)]), np.abs(raw[..., list(TOF_INDICES[:3])])),
+    )
+    combined_pid, combined_names = _pid_summary(combined_scores, has_tpc | has_tof, pt, "combined")
+    pieces.extend([tpc_pid, tof_pid, combined_pid])
+    columns.extend(tpc_names + tof_names + combined_names)
 
     x = np.concatenate(pieces, axis=1).astype(np.float32)
     # True NaNs remain only where a jet has no available detector reading. The
@@ -140,6 +218,9 @@ def main() -> None:
     parser.add_argument("--max-iter", type=int, default=300)
     parser.add_argument("--learning-rate", type=float, default=0.06)
     parser.add_argument("--max-leaf-nodes", type=int, default=63)
+    parser.add_argument("--backend", choices=("hist", "xgboost"), default="xgboost")
+    parser.add_argument("--xgb-device", choices=("cpu", "cuda"), default="cuda")
+    parser.add_argument("--xgb-max-depth", type=int, default=7)
     parser.add_argument("--seed", type=int, default=20261014)
     parser.add_argument("--output-prefix", type=Path,
                         default=root / "artifacts/alice_tree_clean")
@@ -152,28 +233,41 @@ def main() -> None:
     print(f"\nFeatures: {x_train.shape[1]}; train/val/test: {len(y_train):,}/{len(y_val):,}/{len(y_test):,}")
     print(f"Train labels (0=quark, 1=gluon): {np.bincount(y_train, minlength=2).tolist()}")
 
-    model = HistGradientBoostingClassifier(
-        learning_rate=args.learning_rate,
-        max_iter=args.max_iter,
-        max_leaf_nodes=args.max_leaf_nodes,
-        l2_regularization=1.0,
-        early_stopping=True,
-        validation_fraction=0.1,
-        n_iter_no_change=25,
-        random_state=args.seed,
-        verbose=1,
-    )
-    model.fit(x_train, y_train)
+    if args.backend == "hist":
+        model = HistGradientBoostingClassifier(
+            learning_rate=args.learning_rate, max_iter=args.max_iter,
+            max_leaf_nodes=args.max_leaf_nodes, l2_regularization=1.0,
+            early_stopping=True, validation_fraction=0.1, n_iter_no_change=25,
+            random_state=args.seed, verbose=1,
+        )
+        model.fit(x_train, y_train)
+    else:
+        try:
+            from xgboost import XGBClassifier
+        except ImportError as exc:
+            raise SystemExit(
+                "XGBoost is not installed. Run: python -m pip install 'xgboost>=2.1'"
+            ) from exc
+        model = XGBClassifier(
+            n_estimators=args.max_iter, learning_rate=args.learning_rate,
+            max_depth=args.xgb_max_depth, min_child_weight=10,
+            subsample=0.85, colsample_bytree=0.85, reg_lambda=2.0,
+            tree_method="hist", device=args.xgb_device, eval_metric="logloss",
+            early_stopping_rounds=25, random_state=args.seed, n_jobs=0,
+        )
+        model.fit(x_train, y_train, eval_set=[(x_val, y_val)], verbose=25)
 
     p_val = model.predict_proba(x_val)[:, 1]
     p_test = model.predict_proba(x_test)[:, 1]
     metrics = {
         "validation_roc_auc": float(roc_auc_score(y_val, p_val)),
-        "validation_pr_auc": float(average_precision_score(y_val, p_val)),
+        "validation_pr_auc_gluon": float(average_precision_score(y_val, p_val)),
+        "validation_pr_auc_quark": float(average_precision_score(1 - y_val, 1 - p_val)),
         "test_accuracy": float(accuracy_score(y_test, p_test >= 0.5)),
         "test_balanced_accuracy": float(balanced_accuracy_score(y_test, p_test >= 0.5)),
         "test_roc_auc": float(roc_auc_score(y_test, p_test)),
-        "test_pr_auc": float(average_precision_score(y_test, p_test)),
+        "test_pr_auc_gluon": float(average_precision_score(y_test, p_test)),
+        "test_pr_auc_quark": float(average_precision_score(1 - y_test, 1 - p_test)),
         "test_log_loss": float(log_loss(y_test, p_test)),
     }
     print("\n" + json.dumps(metrics, indent=2))

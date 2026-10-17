@@ -1,0 +1,38 @@
+{
+  "source_train_dir": "/Users/aleksandramulewicz/omnilearn-alice/data/qgml_reconstructed_577/train",
+  "seed": 577,
+  "balance": "undersample only the majority class within jet_pt \u00d7 jet_eta \u00d7 n_constituents strata",
+  "pt_bin_edges": [
+    10.0,
+    12.0,
+    15.0,
+    20.0,
+    30.0,
+    50.0
+  ],
+  "eta_bin_edges": [
+    -0.5,
+    -0.25,
+    0.0,
+    0.25,
+    0.5
+  ],
+  "nconst_bin_edges": [
+    0.0,
+    3.0,
+    5.0,
+    8.0,
+    12.0,
+    Infinity
+  ],
+  "input_class_counts": {
+    "quark": 1537092,
+    "gluon": 4390617
+  },
+  "output_class_counts": {
+    "quark": 1497311,
+    "gluon": 1497311
+  },
+  "output_jets": 2994622,
+  "output_shards": 1186
+}

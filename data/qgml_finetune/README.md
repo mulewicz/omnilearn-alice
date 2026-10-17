@@ -11,10 +11,10 @@ GitHub without Git LFS.
 Run training with:
 
 ```bash
-bash scripts/run_training_alice_fine_tune.sh
+bash scripts/runners/run_training_alice_fine_tune.sh
 ```
 
-The script calls `scripts/validate_alice_npz.py` before training. The source
+The script calls `python -m scripts.alice.validate_alice_npz` before training. The source
 ROOT files are intentionally excluded from Git.
 
 At load time, `AliceNPZDataLoader` creates the 10 PET particle features

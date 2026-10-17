@@ -1,0 +1,93 @@
+{
+  "input_root": "/Users/aleksandramulewicz/Downloads/AO2D_merged_577.root",
+  "input_root_bytes": 3963145060,
+  "seed": 577,
+  "split_fractions": {
+    "train": 0.7,
+    "validation": 0.15,
+    "test": 0.15
+  },
+  "selection": {
+    "raw_quark_label": 1,
+    "raw_gluon_label": 2,
+    "jet_pt": [
+      10.0,
+      50.0
+    ],
+    "max_abs_jet_eta": 0.5,
+    "unknown_labels": "dropped",
+    "ambiguous_labels": "kept_as_label_ambiguous_metadata",
+    "nonzero_charge_constituents": true
+  },
+  "particle_features": [
+    "part_deta",
+    "part_dphi",
+    "log_part_pt_rel",
+    "log_part_pt",
+    "log_part_e_rel",
+    "log_part_e",
+    "part_hyp",
+    "TpcNSigmaPi",
+    "TpcNSigmaKa",
+    "TpcNSigmaPr",
+    "TofNSigmaPi",
+    "TofNSigmaKa",
+    "TofNSigmaPr",
+    "TofBeta",
+    "HasTOF"
+  ],
+  "jet_features": [
+    "jet_pt",
+    "jet_eta",
+    "jet_phi",
+    "jet_mass"
+  ],
+  "extra_arrays": [
+    "part_charge",
+    "pid_forced_onehot",
+    "label_ambiguous"
+  ],
+  "pid_forced_onehot_order": [
+    "pion",
+    "kaon",
+    "proton"
+  ],
+  "jet_mass": "reconstructed from tracks using the charged-pion mass hypothesis",
+  "split_unit": "whole DF_* group; AO2D tables do not expose collision/event IDs",
+  "groups_per_split": {
+    "train": 38,
+    "validation": 9,
+    "test": 9
+  },
+  "shards_per_split": {
+    "train": 1186,
+    "test": 284,
+    "validation": 284
+  },
+  "max_jets_per_split": null,
+  "jets_per_split": {
+    "train": 5927709,
+    "validation": 1419160,
+    "test": 1418688
+  },
+  "labels_per_split": {
+    "train": {
+      "quark": 1537092,
+      "gluon": 4390617
+    },
+    "validation": {
+      "quark": 369236,
+      "gluon": 1049924
+    },
+    "test": {
+      "quark": 368384,
+      "gluon": 1050304
+    }
+  },
+  "ambiguous_per_split": {
+    "train": 128226,
+    "validation": 30368,
+    "test": 30968
+  },
+  "skipped_no_valid_charged_constituents": 0
+}

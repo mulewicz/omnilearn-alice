@@ -1,0 +1,22 @@
+{
+  "train": {
+    "jets": 5000,
+    "quark": 2500,
+    "gluon": 2500
+  },
+  "validation": {
+    "jets": 2500,
+    "quark": 661,
+    "gluon": 1839
+  },
+  "test": {
+    "jets": 2500,
+    "quark": 659,
+    "gluon": 1841
+  },
+  "source": {
+    "train": "/Users/aleksandramulewicz/omnilearn-alice/data/qgml_reconstructed_577_balanced/train",
+    "validation": "/Users/aleksandramulewicz/omnilearn-alice/data/qgml_reconstructed_577/validation",
+    "test": "/Users/aleksandramulewicz/omnilearn-alice/data/qgml_reconstructed_577/test"
+  }
+}

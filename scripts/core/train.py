@@ -47,7 +47,7 @@ def parse_arguments():
     )
     parser.add_argument(
         "--alice_feature_mode",
-        choices=("closestmatch10", "forcedpid10", "detector16"),
+        choices=("kinematics7", "closestmatch10", "forcedpid10", "detector16"),
         default="closestmatch10",
         help="ALICE particle representation",
     )

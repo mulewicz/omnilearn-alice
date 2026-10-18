@@ -123,9 +123,15 @@ class AliceNPZDataLoader:
             max_num_particles
         )
 
-        if feature_mode not in {"closestmatch10", "forcedpid10", "detector16"}:
+        if feature_mode not in {
+            "kinematics7",
+            "closestmatch10",
+            "forcedpid10",
+            "detector16",
+        }:
             raise ValueError(
-                "feature_mode must be 'closestmatch10', 'forcedpid10', or 'detector16', "
+                "feature_mode must be 'kinematics7', 'closestmatch10', "
+                "'forcedpid10', or 'detector16', "
                 f"got {feature_mode!r}"
             )
         self.feature_mode = feature_mode
@@ -277,7 +283,12 @@ class AliceNPZDataLoader:
                     f"features, got {self.raw_num_feat}"
                 )
 
-            self.num_feat = 10 if self.feature_mode in {"closestmatch10", "forcedpid10"} else 16
+            if self.feature_mode == "kinematics7":
+                self.num_feat = 7
+            elif self.feature_mode in {"closestmatch10", "forcedpid10"}:
+                self.num_feat = 10
+            else:
+                self.num_feat = 16
 
             self.raw_feature_names = [
                 str(x)
@@ -1066,7 +1077,12 @@ class AliceNPZDataLoader:
             ]
 
 
-            if self.feature_mode == "closestmatch10":
+            if self.feature_mode == "kinematics7":
+                detector_features = np.empty(
+                    raw.shape[:2] + (0,),
+                    dtype=np.float32,
+                )
+            elif self.feature_mode == "closestmatch10":
                 detector_features = self._build_pid_flags(raw, mask_bool)
             elif self.feature_mode == "forcedpid10":
                 detector_features = np.asarray(

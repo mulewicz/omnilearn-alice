@@ -1314,9 +1314,12 @@ class AliceNPZDataLoader:
                 )
 
             dataset = dataset.shuffle(
-                max(
-                    self.batch_size * 100,
-                    2048,
+                min(
+                    self.nevts,
+                    max(
+                        self.batch_size * 100,
+                        2048,
+                    ),
                 ),
                 reshuffle_each_iteration=True,
             )

@@ -92,6 +92,9 @@ bash scripts/runners/run_training_alice_fine_tune.sh
 # ALICE detector16 model trained from scratch
 bash scripts/runners/run_training_alice_scratch_raw15.sh
 
+# ALICE DetectorAwarePET: separate physics/TPC-TOF streams with cross-attention
+bash scripts/runners/run_training_alice_detector_aware.sh
+
 # ALICE Deep Sets baseline
 bash scripts/runners/run_training_alice_deepsets.sh
 
@@ -141,7 +144,7 @@ The notebooks are output-free and resolve paths when opened from either the repo
 ```text
 preprocessing/   Q/G data preparation and loaders
 scripts/core/    PET model, shared Q/G loaders and training entry point
-scripts/alice/   ALICE/QGML data, training, prediction and baselines
+scripts/alice/   ALICE/QGML data, DetectorAwarePET, training, prediction and baselines
 scripts/pythia_qg/
                  Pythia Q/G checkpoint inference
 scripts/reliability/

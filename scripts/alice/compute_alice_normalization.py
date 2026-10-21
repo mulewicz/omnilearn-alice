@@ -80,13 +80,13 @@ kin_mean = np.zeros(7, dtype=np.float64)
 kin_M2 = np.zeros(7, dtype=np.float64)
 
 
-# TPC PID: all valid constituents
+# TPC PID: all valid constituents, after the detector16 clipping transform.
 tpc_count = 0
 tpc_mean = np.zeros(3, dtype=np.float64)
 tpc_M2 = np.zeros(3, dtype=np.float64)
 
 
-# TOF PID: ONLY constituents with HasTOF == 1
+# TOF PID: ONLY constituents with HasTOF == 1, after the detector16 transform.
 tof_count = 0
 tof_mean = np.zeros(4, dtype=np.float64)
 tof_M2 = np.zeros(4, dtype=np.float64)
@@ -235,12 +235,12 @@ for filename in files:
         ]
 
         # protection against pathological values
-        good_tpc = np.all(
-            np.isfinite(TPC),
-            axis=1
+        good_tpc = (
+            np.all(np.isfinite(TPC), axis=1)
+            & np.all(TPC > -900.0, axis=1)
         )
 
-        TPC = TPC[good_tpc]
+        TPC = np.clip(TPC[good_tpc], -5.0, 5.0)
 
         tpc_count, tpc_mean, tpc_M2 = update_stats(
             tpc_count,
@@ -265,13 +265,13 @@ for filename in files:
 
         good_tof = (
             has_tof
-            & np.all(
-                np.isfinite(TOF),
-                axis=1
-            )
+            & np.all(np.isfinite(TOF), axis=1)
+            & np.all(TOF[:, :3] > -900.0, axis=1)
         )
 
         TOF = TOF[good_tof]
+        TOF[:, :3] = np.clip(TOF[:, :3], -5.0, 5.0)
+        TOF[:, 3] = np.clip(TOF[:, 3], 0.0, 1.5) - 1.0
 
         tof_count, tof_mean, tof_M2 = update_stats(
             tof_count,
@@ -370,7 +370,7 @@ print("mean =", tpc_mean)
 print("std  =", tpc_std)
 
 print()
-print("TOF:")
+print("TOF + beta_minus_one:")
 print("mean =", tof_mean)
 print("std  =", tof_std)
 

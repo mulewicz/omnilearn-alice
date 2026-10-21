@@ -185,6 +185,26 @@ class AliceNPZDataLoader:
                 dtype=np.float32,
             )
 
+            self.tpc_mean = np.asarray(
+                norm["tpc_mean"],
+                dtype=np.float32,
+            )
+
+            self.tpc_std = np.asarray(
+                norm["tpc_std"],
+                dtype=np.float32,
+            )
+
+            self.tof_mean = np.asarray(
+                norm["tof_mean"],
+                dtype=np.float32,
+            )
+
+            self.tof_std = np.asarray(
+                norm["tof_std"],
+                dtype=np.float32,
+            )
+
 
         all_files = glob.glob(
             os.path.join(
@@ -877,9 +897,9 @@ class AliceNPZDataLoader:
     def _build_detector_features(self, raw, mask_bool):
         """Continuous detector response with explicit missing-readout masks.
 
-        n-sigma is already in detector units, so it is clipped but never
-        standardized.  The -999 missing-value sentinel is mapped to zero and
-        accompanied by has_tpc/has_tof, making zero an unambiguous placeholder.
+        The -999 missing-value sentinel is mapped to zero and accompanied by
+        has_tpc/has_tof. Valid responses are clipped and normalized with
+        train-only detector-response statistics.
         """
         fi = self.feature_index
 
@@ -907,15 +927,26 @@ class AliceNPZDataLoader:
             & mask_bool
         )
 
-        tpc = np.where(has_tpc[..., None], np.clip(tpc, -5.0, 5.0), 0.0)
-        tof = np.where(has_tof[..., None], np.clip(tof, -5.0, 5.0), 0.0)
-        beta = np.where(has_tof, np.clip(beta, 0.0, 1.5) - 1.0, 0.0)
+        tpc = np.clip(tpc, -5.0, 5.0)
+        tof = np.clip(tof, -5.0, 5.0)
+        beta = np.clip(beta, 0.0, 1.5) - 1.0
+
+        tpc = np.where(
+            has_tpc[..., None],
+            (tpc - self.tpc_mean[None, None, :]) / self.tpc_std[None, None, :],
+            0.0,
+        )
+        tof_and_beta = np.concatenate([tof, beta[..., None]], axis=-1)
+        tof_and_beta = np.where(
+            has_tof[..., None],
+            (tof_and_beta - self.tof_mean[None, None, :]) / self.tof_std[None, None, :],
+            0.0,
+        )
 
         return np.concatenate(
             [
                 tpc,
-                tof,
-                beta[..., None],
+                tof_and_beta,
                 has_tpc[..., None].astype(np.float32),
                 has_tof[..., None].astype(np.float32),
             ],

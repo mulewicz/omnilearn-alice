@@ -52,6 +52,36 @@ class TransformerBlock(layers.Layer):
         return tokens * tf.cast(mask[:, :, None], tokens.dtype)
 
 
+class LocalPhysicsGraphBlock(layers.Layer):
+    """Dynamic k-nearest-neighbour update used only by the physics stream."""
+
+    def __init__(self, width, neighbours=10, **kwargs):
+        super().__init__(**kwargs)
+        self.neighbours = neighbours
+        self.edge_mlp = keras.Sequential(
+            [layers.Dense(2 * width, activation="gelu"), layers.Dense(width, activation="gelu")],
+            name="edge_mlp",
+        )
+
+    def call(self, coordinates, features, mask, training=False):
+        # Padding is placed far away before the neighbour search.
+        shifted = coordinates + 999.0 * tf.cast(~mask[:, :, None], coordinates.dtype)
+        squared_norm = tf.reduce_sum(tf.square(shifted), axis=-1, keepdims=True)
+        distance = squared_norm - 2.0 * tf.matmul(shifted, shifted, transpose_b=True)
+        distance = distance + tf.transpose(squared_norm, perm=(0, 2, 1))
+        _, indices = tf.nn.top_k(-distance, k=self.neighbours + 1)
+        indices = indices[:, :, 1:]
+
+        batch = tf.shape(features)[0]
+        particles = tf.shape(features)[1]
+        batch_indices = tf.tile(tf.reshape(tf.range(batch), (-1, 1, 1)), (1, particles, self.neighbours))
+        gather_indices = tf.stack([batch_indices, indices], axis=-1)
+        neighbours = tf.gather_nd(features, gather_indices)
+        centres = tf.broadcast_to(features[:, :, None, :], tf.shape(neighbours))
+        edges = self.edge_mlp(tf.concat([neighbours - centres, centres], axis=-1), training=training)
+        return tf.reduce_mean(edges, axis=2) * tf.cast(mask[:, :, None], features.dtype)
+
+
 class CrossAttentionBlock(layers.Layer):
     """Bidirectional cross-attention between physics and detector tokens."""
 
@@ -159,6 +189,7 @@ class DetectorAwarePET(keras.Model):
         physics_layers=2,
         detector_layers=2,
         fusion_layers=4,
+        local_layers=2,
         dropout=0.0,
         **kwargs,
     ):
@@ -182,6 +213,10 @@ class DetectorAwarePET(keras.Model):
         self.detector_blocks = [
             TransformerBlock(width, num_heads, dropout, name=f"detector_block_{index}")
             for index in range(detector_layers)
+        ]
+        self.local_physics_blocks = [
+            LocalPhysicsGraphBlock(width, name=f"local_physics_block_{index}")
+            for index in range(local_layers)
         ]
         self.cross_blocks = [
             CrossAttentionBlock(width, num_heads, dropout, name=f"cross_block_{index}")
@@ -216,6 +251,14 @@ class DetectorAwarePET(keras.Model):
         detector_mask = tf.logical_and(particle_mask, detector_available)
         physics *= tf.cast(particle_mask[:, :, None], physics.dtype)
         detector *= tf.cast(detector_mask[:, :, None], detector.dtype)
+
+        local_coordinates = inputs["input_points"]
+        for block in self.local_physics_blocks:
+            local_update = block(local_coordinates, physics, particle_mask, training=training)
+            physics = (physics + local_update) * tf.cast(particle_mask[:, :, None], physics.dtype)
+            # Subsequent graph layers use distances in the learned local space,
+            # matching the dynamic-edge strategy of the PET baseline.
+            local_coordinates = local_update
 
         for block in self.physics_blocks:
             physics = block(physics, particle_mask, training=training)

@@ -31,6 +31,7 @@ def parse_arguments():
     parser.add_argument("--physics-layers", type=int, default=2)
     parser.add_argument("--detector-layers", type=int, default=2)
     parser.add_argument("--fusion-layers", type=int, default=4)
+    parser.add_argument("--local-layers", type=int, default=2)
     parser.add_argument("--nid", type=int, default=1)
     return parser.parse_args()
 
@@ -82,6 +83,7 @@ def main():
         physics_layers=flags.physics_layers,
         detector_layers=flags.detector_layers,
         fusion_layers=flags.fusion_layers,
+        local_layers=flags.local_layers,
         dropout=flags.dropout,
         name="detector_aware_pet",
     )

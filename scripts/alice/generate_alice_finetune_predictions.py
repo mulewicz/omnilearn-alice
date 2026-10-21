@@ -17,9 +17,10 @@ ROOT = Path(__file__).resolve().parents[2]
 from .alice_npz_loader import AliceNPZDataLoader
 from ..core.PET import PET
 
-TEST_DIR = ROOT / "data" / "qgml_finetune" / "splits" / "test"
-DEFAULT_CHECKPOINT = ROOT / "checkpoints" / "PET_aliceqg_8_local_layer_scale_token_fine_tune_classifier.weights.h5"
-DEFAULT_OUTPUT = ROOT / "data" / "alice_finetuned_test_predictions.npz"
+TEST_DIR = ROOT / "data" / "qgml_reconstructed_577" / "test"
+DEFAULT_CHECKPOINT = ROOT / "checkpoints" / "PET_aliceqg_8_local_layer_scale_token_baseline_classifier_577.weights.h5"
+DEFAULT_OUTPUT = ROOT / "data" / "alice_test_predictions.npz"
+DEFAULT_NORMALIZATION = ROOT / "data" / "qgml_reconstructed_577_balanced" / "alice_normalization.npz"
 BATCH_SIZE = 256
 
 
@@ -27,9 +28,13 @@ def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--test-dir", type=Path, default=TEST_DIR)
+    parser.add_argument("--normalization-file", type=Path, default=DEFAULT_NORMALIZATION)
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
     parser.add_argument(
-        "--feature-mode", choices=("closestmatch10", "detector16"),
-        default="closestmatch10",
+        "--feature-mode",
+        choices=("kinematics7", "closestmatch10", "forcedpid10", "detector16"),
+        default="kinematics7",
     )
     return parser.parse_args()
 
@@ -47,8 +52,10 @@ def main():
     args = parse_args()
     checkpoint = args.checkpoint.expanduser().resolve()
     output = args.output.expanduser().resolve()
+    test_dir = args.test_dir.expanduser().resolve()
+    normalization_file = args.normalization_file.expanduser().resolve()
 
-    for required in (TEST_DIR, checkpoint):
+    for required in (test_dir, checkpoint, normalization_file):
         if not required.exists():
             raise FileNotFoundError(required)
 
@@ -56,11 +63,12 @@ def main():
     print("GPUs:", tf.config.list_physical_devices("GPU"))
     print("Checkpoint:", checkpoint)
     print("Feature mode:", args.feature_mode)
-    print("Test split:", TEST_DIR)
+    print("Test split:", test_dir)
 
     loader = AliceNPZDataLoader(
-        str(TEST_DIR), split="test", batch_size=BATCH_SIZE, rank=0, size=1,
+        str(test_dir), split="test", batch_size=args.batch_size, rank=0, size=1,
         feature_mode=args.feature_mode,
+        normalization_file=normalization_file,
     )
     model = PET(
         num_feat=loader.num_feat, num_jet=loader.num_jet,
